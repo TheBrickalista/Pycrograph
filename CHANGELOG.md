@@ -23,6 +23,20 @@ All notable changes to Pycrograph are documented here. The format follows
   taken over turns read-only before its next save.
 - Projects saved by a newer Pycrograph are listed as "(needs a newer
   Pycrograph)"; opening one is refused.
+- **Send to Pyblication.** With `--project ID --figure FIGURE_ID --export-to
+  PATH.pdf` (as Pyblication's plugin launches it), a "Send to Pyblication"
+  action in the toolbar and in the Figures tab writes that figure, and only
+  that one, as a one-page PDF with its provenance sidecar to PATH. It goes
+  through the read-only refusal, the consistency check and source
+  verification, and logs one `export.figure` entry naming the final files.
+  - Both files are written as hidden `.part` files, then moved into place
+    together: the sidecar first, the PDF last. Any failure leaves both as they
+    were and logs nothing.
+  - It only replaces a file that was exported from the same project.
+  - Invalid options are explained once, and the app starts normally.
+- Plugin: `open_project_send(project_id, project_path, export_to,
+  provenance)`, an optional extension of protocol 1. It launches Pycrograph
+  with `--export-to` and the figure from `provenance["figure"]["id"]`.
 
 ### Changed
 - A save never overwrites a `project.json` written meanwhile by a newer

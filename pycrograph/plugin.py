@@ -30,7 +30,20 @@ Guarantees:
   storage, export, provenance or render (export imports Qt).
 * Read-only: identify() reads project.json files and the export's sidecar
   and hashes files; it never writes anywhere and ignores edit locks.
-  open_project() only launches the app.
+  open_project() and open_project_send() only launch the app.
+
+Optional extension (not part of protocol 1; Pyblication ignores keys it does
+not know, so PROTOCOL stays 1):
+
+* ``open_project_send(project_id, project_path, export_to, provenance=None)``:
+  launch Pycrograph like ``open_project``, with ``--export-to export_to
+  --figure <id>``, where the figure id is ``provenance["figure"]["id"]`` (the
+  provenance identify() returned). The app then offers "Send to Pyblication",
+  which writes that figure as a one-page PDF, with its sidecar, to export_to
+  (staged and moved into place together; it only replaces a previous export
+  of that project), so the file Pyblication watches gets a new version.
+  Without a figure id it raises ValueError and launches nothing; the caller
+  then falls back to open_project.
 """
 
 from __future__ import annotations
@@ -65,6 +78,7 @@ def describe() -> dict[str, Any]:
         "extensions": list(EXTENSIONS),
         "identify": identify,
         "open_project": open_project,
+        "open_project_send": open_project_send,
     }
 
 
@@ -361,8 +375,12 @@ def identify(export_path: str) -> Optional[dict[str, Any]]:
 # -- open_project -------------------------------------------------------------------
 
 
-def _command(project_id: str) -> list[str]:
-    return [sys.executable, "-m", "pycrograph", "--project", project_id]
+def _command(project_id: str, export_to: Optional[str] = None,
+             figure_id: Optional[str] = None) -> list[str]:
+    cmd = [sys.executable, "-m", "pycrograph", "--project", project_id]
+    if export_to is not None:
+        cmd += ["--export-to", str(export_to), "--figure", str(figure_id)]
+    return cmd
 
 
 def _workspace_of(project_path: str) -> Optional[str]:
@@ -378,12 +396,30 @@ def open_project(project_id: str, project_path: Optional[str]) -> None:
     """Launch Pycrograph on the project, as a separate process (no Qt in the
     caller's process). The workspace is the one holding project_path
     (…/projects/<id>/project.json), else the default one."""
+    _launch(_command(project_id), project_path)
+
+
+def open_project_send(project_id: str, project_path: Optional[str], export_to: str,
+                      provenance: Optional[dict] = None) -> None:
+    """open_project, plus --export-to export_to --figure <id>: the app offers
+    "Send to Pyblication" for that figure (optional extension, see the module
+    docstring). The figure id is provenance["figure"]["id"]; ValueError, and
+    nothing launched, without one."""
+    figure = provenance.get("figure") if isinstance(provenance, dict) else None
+    figure_id = figure.get("id") if isinstance(figure, dict) else None
+    if not isinstance(figure_id, str) or not figure_id.strip():
+        raise ValueError("open_project_send needs the figure id (provenance['figure']['id']); "
+                         "use open_project instead")
+    _launch(_command(project_id, export_to, figure_id), project_path)
+
+
+def _launch(cmd: list[str], project_path: Optional[str]) -> None:
     env = dict(os.environ)
     workspace = _workspace_of(project_path) if project_path else None
     if workspace:
         env[WORKSPACE_ENV] = workspace
     subprocess.Popen(
-        _command(project_id),
+        cmd,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

@@ -23,7 +23,8 @@ else happens (selection change, another control, undo, tab change).
 from __future__ import annotations
 
 import html
-from typing import Callable, Iterable, Optional
+from pathlib import Path
+from typing import Callable, Iterable, NamedTuple, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
@@ -55,6 +56,18 @@ from .scene_builder import overlay_builder, panel_visual
 CANVAS_MAX_SIDE = 1024      # on-screen decimation (integer stride, no interpolation)
 IDLE_COMMIT_MS = 700        # same as the library / PysternBlot gesture commit
 LIVE_CHECK_MS = 500         # live consistency check, after the last committed gesture
+
+
+class SendTarget(NamedTuple):
+    """Send to Pyblication (--project, --figure, --export-to): the one project
+    and figure that may be written to the panel file Pyblication watches."""
+    project_id: str
+    figure_id: str
+    path: Path
+
+
+# Send to Pyblication writes a one-page PDF, always with these settings.
+SEND_SETTINGS = dict(format="pdf", info_page=False, verify_hashes=True, allow_modified=False)
 
 
 class FiguresTab(QWidget):
@@ -93,6 +106,7 @@ class FiguresTab(QWidget):
         self._check_timer.setInterval(LIVE_CHECK_MS)
         self._check_timer.timeout.connect(self._live_check)
         self.last_issues: list[C.Issue] = []
+        self.send_target: Optional[SendTarget] = None        # set_send_target() only
         self._build()
         self._update_enabled()
 
@@ -158,8 +172,16 @@ class FiguresTab(QWidget):
         self.a_export_sources = action("Export source data…", self.export_sources_dialog,
                                        tip="Raw cropped planes of the selected (or all) panels as "
                                            "OME-TIFF")
-        for a in (self.a_check, self.a_export, self.a_export_sources):
+        for a in (self.a_check, self.a_export):
             button(a)
+        # Shown only when launched with --export-to / --figure (set_send_target).
+        self.a_send = action("Send to Pyblication", lambda: self.send_to_pyblication(),
+                             tip="Write this figure as a PDF to the panel file Pyblication "
+                                 "watches (a new version of the panel)")
+        self.a_send.setVisible(False)
+        self.send_btn = button(self.a_send)
+        self.send_btn.setVisible(False)
+        button(self.a_export_sources)
         bar.addStretch(1)
         self.page_label = QLabel("")
         self.page_label.setStyleSheet("color: #6b7280;")
@@ -341,6 +363,7 @@ class FiguresTab(QWidget):
         self.a_select_all.setEnabled(fig is not None)
         for a in (self.a_check, self.a_export, self.a_export_sources):
             a.setEnabled(bool(fig and fig.panels and self.workspace is not None))
+        self._update_send_state()
         can_undo = bool(ed and (ed.history.can_undo or ed.has_pending))
         self.a_undo.setEnabled(can_undo)
         self.a_redo.setEnabled(bool(ed and ed.history.can_redo))
@@ -354,6 +377,60 @@ class FiguresTab(QWidget):
                 "condition_grid": 1, "condition_grid_own": 1}
         for key, a in getattr(self, "layout_actions", {}).items():
             a.setEnabled(fig is not None and (key == "page_setup" or n >= need.get(key, 1)))
+
+    # ================================================== Send to Pyblication
+    def set_send_target(self, project_id: str, figure_id: str, path) -> None:
+        """Offer Send to Pyblication for this project and figure only."""
+        self.send_target = SendTarget(project_id, figure_id, Path(path))
+        self.a_send.setVisible(True)
+        self.send_btn.setVisible(True)
+        self._update_send_state()
+
+    def _send_blocker(self) -> Optional[str]:
+        """Why Send is unavailable now (the tooltip), or None."""
+        t = self.send_target
+        p = self.project
+        if p is None or p.project.id != t.project_id:
+            return f"Open project {t.project_id} (the one Pyblication opened) to send it"
+        target = p.figure(t.figure_id)
+        if target is None:
+            return f"Figure {t.figure_id} is not in project “{p.project.name}”"
+        fig = self.current_figure()
+        if fig is None or fig.id != t.figure_id:
+            return f"Open figure “{target.name}” to send it"
+        if self.workspace is None:
+            return "No workspace"
+        return None
+
+    def _update_send_state(self) -> None:
+        if self.send_target is None:
+            return
+        why = self._send_blocker()
+        self.a_send.setEnabled(why is None)
+        self.a_send.setToolTip(why or f"Write “{self.current_figure().name}” as a PDF to "
+                                      f"{self.send_target.path} (Pyblication records a new "
+                                      "version of the panel)")
+
+    def send_to_pyblication(self, confirm: Optional[Callable[[list[C.Issue]], bool]] = None
+                            ) -> Optional["X.ExportResult"]:
+        """Export the target figure as a one-page PDF (+ sidecar) to the
+        --export-to path, as export_figure does but without the file dialog:
+        staged and moved into place together, replacing only a previous
+        export of this project."""
+        t = self.send_target
+        if t is None or self._send_blocker() is not None:
+            return None
+        fig = self.current_figure()
+        if fig.page.n_pages > 1:
+            QMessageBox.warning(self, "Not sent to Pyblication",
+                                "Pyblication panels are one page; this figure has "
+                                f"{fig.page.n_pages}.")
+            return None
+        return self._run_export(t.path, X.ExportSettings(**SEND_SETTINGS), confirm, send=True)
+
+    def _check_previous_export(self, path: Path, message: str) -> None:
+        if not X.is_previous_export(self.project, path):
+            raise X.SendRefused(message.format(path=path))
 
     # ============================================================ project
     def set_project(self, project: Optional[Project]) -> None:
@@ -1313,9 +1390,35 @@ class FiguresTab(QWidget):
         """Consistency check first: if it finds anything, `confirm(issues)`
         (default: the dialog's "Export anyway") decides; the warnings are then
         logged with the export. Missing / modified sources refuse."""
+        return self._run_export(path, settings, confirm)
+
+    def _run_export(self, path, settings: "X.ExportSettings",
+                    confirm: Optional[Callable[[list[C.Issue]], bool]] = None, *,
+                    send: bool = False) -> Optional["X.ExportResult"]:
+        """export_figure, and Send to Pyblication (send=True): the target is
+        first checked (only a previous export of this project is replaced),
+        the files are staged and moved into place together, and the target
+        is checked again right before."""
         fig = self.current_figure()
         if fig is None or self.workspace is None or self._refuse_export_read_only():
             return None
+        refused_title = "Not sent to Pyblication" if send else "Export refused"
+        before_replace = None
+        if send:
+            path = Path(path)
+            try:
+                self._check_previous_export(
+                    path, "{path} exists and wasn't exported from this project; not overwritten.")
+            except X.SendRefused as exc:
+                QMessageBox.warning(self, refused_title, str(exc))
+                return None
+            except OSError as exc:
+                QMessageBox.critical(self, "Send error", f"Could not read {path}:\n{exc}")
+                return None
+
+            def recheck() -> None:
+                self._check_previous_export(path, "{path} changed while sending; not overwritten.")
+            before_replace = recheck
         issues = self.check_consistency()
         if issues:
             if confirm is None:
@@ -1325,19 +1428,33 @@ class FiguresTab(QWidget):
             else:
                 ok = confirm(issues)
             if not ok:
-                self.status_message.emit("Export cancelled")
+                self.status_message.emit("Send cancelled" if send else "Export cancelled")
                 return None
         self._before_gesture()
         try:
             result = X.export_figure(self.workspace, self.project, fig, self.renderer, path, settings,
-                                     overridden=[i.to_dict() for i in issues] or None)
+                                     overridden=[i.to_dict() for i in issues] or None,
+                                     **({"staged": True, "before_replace": before_replace}
+                                        if send else {}))
         except X.ExportRefused as exc:
-            QMessageBox.warning(self, "Export refused", str(exc))
-            self.status_message.emit(f"Export refused: {exc}")
+            QMessageBox.warning(self, refused_title, str(exc))
+            self.status_message.emit(f"{refused_title}: {exc}")
+            return None
+        except OSError as exc:
+            if not send:
+                raise
+            QMessageBox.critical(self, "Send error", f"Could not write {path}:\n{exc}")
             return None
         self._save()
-        self.status_message.emit(f"Exported {plural(len(result.files), 'file')} + {result.sidecar.name}"
-                                 + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
+        if send:
+            self.status_message.emit(f"Sent to Pyblication: {Path(path).name}"
+                                     + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
+            if result.sync_warning:
+                QMessageBox.warning(self, "Send to Pyblication", result.sync_warning)
+        else:
+            self.status_message.emit(
+                f"Exported {plural(len(result.files), 'file')} + {result.sidecar.name}"
+                + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
         return result
 
     def _refuse_export_read_only(self) -> bool:

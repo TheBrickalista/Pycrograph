@@ -38,6 +38,13 @@ process: `python -m pycrograph --project <id>`. The workspace is the one that
 holds `path`. Launched without `--project`, Pycrograph starts as before and opens
 the most recent project.
 
+**`open_project_send(id, path, export_to, provenance)`** is an optional
+extension of protocol 1. It starts Pycrograph like `open_project`, with
+`--export-to export_to --figure <figure id>`. The figure id is
+`provenance["figure"]["id"]`, from the provenance that `identify` returned.
+Without a figure id it raises `ValueError` and starts nothing; Pyblication then
+falls back to `open_project`.
+
 ## Files reported for an export
 
 | Name in the tree | Role | File | SHA-256 given |
@@ -83,6 +90,56 @@ lay text out differently.
 - where the raw images came from (`raw_members_from`);
 - the status of the project's hash-chained log (`ok`, `broken`, …);
 - the Pycrograph version.
+
+## Send to Pyblication
+
+Pyblication watches each panel's file, for example `panels/cells.pdf` in its
+workspace, and records every new content as a new version of the panel. To
+update a panel from Pycrograph, Pyblication starts it with:
+
+```text
+python -m pycrograph --project <project id> --figure <figure id> --export-to /…/panels/cells.pdf
+```
+
+A **Send to Pyblication** button then appears in the toolbar and next to
+**Export…** in the Figures tab. It is enabled only while that project is open and
+that figure is the current one; otherwise its tooltip says what to open. If the
+project or the figure is not found, the app opens normally and the button stays
+disabled.
+
+**Sending** is the figure export, without the file dialog:
+
+- Fixed settings: PDF, no information page, sources re-hashed, a modified source
+  refused.
+- It goes through the read-only refusal, the consistency check (with its
+  "Export anyway" choice) and the source checks.
+- It logs one `export.figure` entry and saves the project, like any export.
+- A figure with more than one page is refused: Pyblication panels are one page.
+
+**Writing safely.** The PDF and its sidecar (`cells.pdf.provenance.json`) are
+first written as hidden `.cells.pdf.part` and `.cells.pdf.provenance.json.part`
+in the same folder, which Pyblication ignores, and flushed to disk. They are
+then moved onto their final names: the sidecar first, the PDF last. When
+Pyblication sees a new PDF, its sidecar is therefore already there. The log
+entry and the sidecar name the final files.
+
+- If anything fails before or during the moves, both files are put back as they
+  were, the hidden files are removed and nothing is logged.
+- If both moves succeed but the folder can't be synced to disk, the new files
+  stay and the export is logged. A warning says that a crash right then could
+  bring the previous version back.
+
+**Overwriting.** An existing `cells.pdf` is replaced only if it is an export of
+the same project, that is, if its SHA-256 is one recorded by that project's
+log. Otherwise the send is refused before anything is rendered: "… exists and
+wasn't exported from this project; not overwritten." The file is checked again
+right before the moves: "… changed while sending; not overwritten." The sidecar
+next to it is replaced along with the PDF.
+
+Launched without `--export-to` and `--figure`, Pycrograph works exactly as
+before. If those options can't be used (one without the other, no `--project`,
+a relative path, not a `.pdf`, or a folder that doesn't exist), the app starts
+normally and says why, once.
 
 ## Several windows or installations
 

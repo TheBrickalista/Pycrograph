@@ -317,6 +317,24 @@ class MainWindow(QMainWindow):
         self.a_integrity = act("Integrity Report…", self.export_integrity)
         tb.addSeparator()
         act("About", self.show_about)
+        # Shown only when launched with --export-to / --figure
+        # (enable_send_to_pyblication). The Figures tab's own action: one
+        # enabled state and tooltip for the toolbar and the tab's button.
+        self._send_separator = tb.addSeparator()
+        self._send_separator.setVisible(False)
+        tb.addAction(self.figures_tab.a_send)
+
+    # ============================================ Send to Pyblication
+    def enable_send_to_pyblication(self, project_id: str, figure_id: str, path) -> None:
+        """Show "Send to Pyblication" (toolbar and Figures tab), writing figure
+        figure_id of project project_id as a PDF to path (--export-to). It is
+        enabled only while that project is open and that figure is current;
+        when they are, the figure is selected and the Figures tab shown."""
+        self.figures_tab.set_send_target(project_id, figure_id, path)
+        self._send_separator.setVisible(True)
+        if self.project is not None and self.project.project.id == project_id \
+                and self.project.figure(figure_id) is not None:
+            self.show_figure(figure_id)
 
     def _update_enabled(self) -> None:
         has = self.project is not None

@@ -240,6 +240,17 @@ in read-only mode. Releasing a lock removes the project folder with
 `os.rmdir` only, if nothing else is left in it. The lock is never read by
 the plugin or archived.
 
+**Send to Pyblication** (`--project`, `--figure`, `--export-to`; parsed in
+`main.check_send_args`, Qt-free; `app.apply_launch_options`):
+`FiguresTab.send_to_pyblication` runs the same `_run_export` as
+`export_figure`, with fixed PDF settings and `export.export_figure(...,
+staged=True, before_replace=…)`. Staged files `.<name>.part` are moved into
+place by `export._install`: fsync, re-check the target, back up, replace the
+sidecar and then the PDF, fsync the folder. A failure before or during the
+replaces restores both files. After both replaces, a failed folder fsync only
+warns. `export.is_previous_export` is the overwrite guard. The plugin's
+optional `open_project_send` launches it.
+
 `list_projects` also lists projects written by a newer Pycrograph, from
 their raw JSON (`needs_newer_app`); opening one is refused.
 `tests/test_format_version_guard.py` records a fingerprint of the `Project`
