@@ -42,9 +42,12 @@ from __future__ import annotations
 
 import html
 import json
+import os
+import shutil
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 import numpy as np
 import tifffile
@@ -79,6 +82,14 @@ class ExportRefused(RuntimeError):
     """The export cannot be made faithfully (missing / modified source)."""
 
 
+class SendRefused(ExportRefused):
+    """Send to Pyblication declined to overwrite the target file."""
+
+
+SYNC_WARNING = ("Sent, but the folder couldn't be synced to disk; if the computer crashes now "
+                "the previous version may come back.")
+
+
 @dataclass
 class ExportSettings:
     format: Format = "pdf"
@@ -109,6 +120,7 @@ class ExportResult:
     file_sha256: dict[str, str]
     sidecar_sha256: str
     warnings: list[str] = field(default_factory=list)
+    sync_warning: Optional[str] = None     # staged export: files in place, folder not synced
 
 
 # ------------------------------------------------------------------ sources
@@ -163,6 +175,103 @@ def output_paths(path: Path, fmt: str, n_pages: int) -> list[Path]:
 def _summary(figure: Figure, fmt: str, sidecar: Path, sidecar_sha: str) -> dict[str, str]:
     return {"generator": f"Pycrograph {__version__}", "figure": figure.name, "figure_id": figure.id,
             "format": fmt, "provenance_sidecar": sidecar.name, "provenance_sha256": sidecar_sha}
+
+
+# ------------------------------------------------------------- staged writing
+def part_path(path: Path, tag: str = "") -> Path:
+    """".<name><tag>.part" next to path: Pyblication's watcher ignores
+    dot-files and .part files."""
+    return path.parent / f".{path.name}{tag}.part"
+
+
+def _fsync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))   # Windows needs a writable fd
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_dir(path: Path) -> None:
+    """Persist renames on POSIX; Windows has no directory fsync."""
+    if sys.platform == "win32":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _backup(final: Path, bak: Path) -> None:
+    bak.unlink(missing_ok=True)
+    try:
+        os.link(final, bak)                    # no copy, no moment without the file
+    except OSError:
+        shutil.copy2(final, bak)               # file systems without hard links (exFAT, FAT)
+
+
+def is_previous_export(project: Project, path: Path) -> bool:
+    """True if path is missing, or its SHA-256 is a file of an export.figure
+    entry of this project (a previous export of it, which may be replaced)."""
+    if not path.exists():
+        return True
+    digest = sha256_file(path)
+    for e in project.operation_log:
+        files = e.new_value.get("files") if (e.operation == "export.figure"
+                                             and isinstance(e.new_value, dict)) else None
+        if isinstance(files, list) and any(isinstance(f, dict) and f.get("sha256") == digest
+                                           for f in files):
+            return True
+    return False
+
+
+def _install(pairs: list[tuple[Path, Path]],
+             before_replace: Optional[Callable[[], None]]) -> Optional[str]:
+    """Move staged files onto their final names, all or nothing.
+
+    Each staged file is fsynced, before_replace() runs (it raises SendRefused
+    when a target changed meanwhile), each existing target is backed up
+    (".<name>.bak.part"), then the files are os.replace()d in order (sidecar
+    first, PDF last: when the PDF appears, its sidecar is already there).
+    Any failure up to and including the replaces restores every target as it
+    was. Once all are replaced the export stands: a failing folder fsync only
+    returns SYNC_WARNING (rolling back would make a file Pyblication may
+    already have recorded flip back). The caller removes the staged files."""
+    for tmp, _final in pairs:
+        _fsync_file(tmp)
+    if before_replace is not None:
+        before_replace()
+    backups: dict[Path, Optional[Path]] = {}
+    replaced: list[Path] = []
+    try:
+        for _tmp, final in pairs:
+            backups[final] = None
+            if final.exists():
+                backups[final] = part_path(final, ".bak")
+                _backup(final, backups[final])
+        for tmp, final in pairs:
+            os.replace(tmp, final)
+            replaced.append(final)
+    except BaseException:
+        for final in reversed(replaced):
+            try:
+                if backups[final] is not None:
+                    os.replace(backups[final], final)
+                else:
+                    final.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    finally:
+        for bak in backups.values():
+            if bak is not None:
+                bak.unlink(missing_ok=True)
+    try:
+        _fsync_dir(pairs[-1][1].parent)
+    except OSError:
+        return SYNC_WARNING
+    return None
 
 
 # ------------------------------------------------------------------- writers
@@ -351,9 +460,16 @@ def smooth_inset_warning(project: Project, figure: Figure, settings: ExportSetti
 
 def export_figure(workspace: Workspace, project: Project, figure: Figure, renderer: PanelRenderer,
                   path: str | Path, settings: ExportSettings,
-                  overridden: Optional[list[dict]] = None) -> ExportResult:
+                  overridden: Optional[list[dict]] = None, *, staged: bool = False,
+                  before_replace: Optional[Callable[[], None]] = None) -> ExportResult:
     """Write the figure, its sidecar, and log one entry. `overridden` = the
-    consistency issues the user chose to export despite (logged)."""
+    consistency issues the user chose to export despite (logged).
+
+    staged (Send to Pyblication): every file is written to ".<name>.part"
+    first, and they are moved onto their final names together (_install,
+    with before_replace as a last check); the sidecar, metadata and log name
+    the final files. On any failure nothing is logged and the final files
+    are left as they were."""
     path = Path(path)
     fmt = settings.format
     if fmt not in FORMATS:
@@ -371,24 +487,37 @@ def export_figure(workspace: Workspace, project: Project, figure: Figure, render
                              overridden, warnings)
     text = dumps_strict(sidecar, indent=2, ensure_ascii=False)
     path.parent.mkdir(parents=True, exist_ok=True)
-    sidecar_path.write_text(text, encoding="utf-8")
-    sidecar_sha = sha256_file(sidecar_path)
-    meta = _summary(figure, fmt, sidecar_path, sidecar_sha)
+    # Where the bytes go: the final files, or their staged ".part" names.
+    sidecar_file = part_path(sidecar_path) if staged else sidecar_path
+    files = [part_path(p) for p in outputs] if staged else outputs
+    sync_warning = None
+    try:
+        sidecar_file.write_text(text, encoding="utf-8")
+        sidecar_sha = sha256_file(sidecar_file)
+        meta = _summary(figure, fmt, sidecar_path, sidecar_sha)
 
-    scene = export_scene(project, figure, renderer, smooth=settings.resampling == "smooth")
-    if fmt == "pdf":
-        info = _info_page(project, figure, renderer, sidecar, sidecar_sha) if settings.info_page else None
-        _pdf(scene, figure, outputs[0], meta, info)
-    elif fmt == "svg":
-        for page, out in enumerate(outputs):
-            _svg(scene, figure, page, out, meta)
-    else:
-        dpi = settings.dpi or figure.page.preset.dpi
-        for page, out in enumerate(outputs):
-            arr = render_page_raster(scene, figure, page, dpi)
-            (_tiff if fmt == "tiff" else _png)(arr, out, dpi, meta)
+        scene = export_scene(project, figure, renderer, smooth=settings.resampling == "smooth")
+        if fmt == "pdf":
+            info = (_info_page(project, figure, renderer, sidecar, sidecar_sha)
+                    if settings.info_page else None)
+            _pdf(scene, figure, files[0], meta, info)
+        elif fmt == "svg":
+            for page, out in enumerate(files):
+                _svg(scene, figure, page, out, meta)
+        else:
+            dpi = settings.dpi or figure.page.preset.dpi
+            for page, out in enumerate(files):
+                arr = render_page_raster(scene, figure, page, dpi)
+                (_tiff if fmt == "tiff" else _png)(arr, out, dpi, meta)
 
-    hashes = {str(p): sha256_file(p) for p in outputs}
+        hashes = {str(p): sha256_file(f) for p, f in zip(outputs, files)}
+        if staged:
+            sync_warning = _install([(sidecar_file, sidecar_path), *zip(files, outputs)],
+                                    before_replace)
+    finally:
+        if staged:
+            for f in (sidecar_file, *files):
+                f.unlink(missing_ok=True)
     note = []
     if overridden:
         note.append(f"exported despite {plural(len(overridden), 'consistency issue')}: "
@@ -401,7 +530,7 @@ def export_figure(workspace: Workspace, project: Project, figure: Figure, render
                       "sidecar": {"path": str(sidecar_path), "sha256": sidecar_sha},
                       "consistency_warnings": overridden or []},
                   note="; ".join(note) or None)
-    return ExportResult(outputs, sidecar_path, hashes, sidecar_sha, warnings)
+    return ExportResult(outputs, sidecar_path, hashes, sidecar_sha, warnings, sync_warning)
 
 
 def _um(cal) -> Optional[tuple[float, float]]:

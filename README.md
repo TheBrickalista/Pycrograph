@@ -90,6 +90,28 @@ uv run python -m pycrograph
 Python ≥ 3.11. The workspace lives in `~/.pycrograph` (override with
 `PYCROGRAPH_WORKSPACE`).
 
+## Using Pycrograph with Pyblication
+
+[Pyblication](https://github.com/TheBrickalista/Pyblication) tracks the figures
+of a manuscript. Pycrograph works with it without depending on it:
+
+- **Recognised exports.** Pycrograph registers a Pyblication plugin, so
+  Pyblication can tell which project and figure produced a panel file. It keeps
+  that project, the provenance sidecar and the raw images with every version of
+  the panel.
+- **Edit.** Pyblication opens the right project with `--project <id>`.
+- **Send to Pyblication.** Pyblication can start Pycrograph with
+  `--project <id> --figure <figure id> --export-to <panel>.pdf`. A **Send to
+  Pyblication** button then appears in the toolbar and next to **Export…** in the
+  Figures tab. It is enabled while that figure is open. It writes the figure as
+  a one-page PDF, with its provenance sidecar, straight to the panel file
+  Pyblication watches, and Pyblication records a new version of the panel. Both
+  files are moved into place together, the sidecar first. A send only replaces
+  a previous export of the same project. It is checked and logged like any
+  other figure export.
+
+Launched without these options, Pycrograph works exactly as before.
+
 ## Tests
 
 ```bash
