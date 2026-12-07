@@ -23,14 +23,16 @@ else happens (selection change, another control, undo, tab change).
 from __future__ import annotations
 
 import html
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEventLoop, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
-    QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QDoubleSpinBox, QHBoxLayout, QInputDialog, QLabel, QMenu,
+    QMessageBox, QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import canvas as CV
@@ -58,24 +60,44 @@ from .scene_builder import overlay_builder, panel_visual
 CANVAS_MAX_SIDE = 1024      # on-screen decimation (integer stride, no interpolation)
 IDLE_COMMIT_MS = 700        # same as the library / PysternBlot gesture commit
 LIVE_CHECK_MS = 500         # live consistency check, after the last committed gesture
+KEPT_NOTE_MS = 8000         # "Kept HH:MM:SS" next to Keep this version
+KEPT_NOTE_STYLE = "color: #15803d; font-weight: 600; padding: 0 6px;"
 
 
-class SendTarget(NamedTuple):
-    """Send to Pyblication (--project, --figure, --export-to): the one project
+class KeepTarget(NamedTuple):
+    """Keep this version (--project, --figure, --export-to): the one project
     and figure that may be written to the panel file Pyblication watches."""
     project_id: str
     figure_id: str
     path: Path
 
 
-# Send to Pyblication writes a one-page PDF, always with these settings.
-SEND_SETTINGS = dict(format="pdf", info_page=False, verify_hashes=True, allow_modified=False)
+# Keep this version writes a one-page PDF, always with these settings.
+KEEP_SETTINGS = dict(format="pdf", info_page=False, verify_hashes=True, allow_modified=False)
+
+
+@dataclass
+class KeepResult:
+    """The outcome of Keep this version. ok: the file was written, logged
+    (export.figure) and the project saved. Otherwise reason is one of
+    live_link.KEEP_REASONS and detail says why. canvas and panel are those
+    of the export.figure entry (None if it has none)."""
+    ok: bool
+    reason: Optional[str] = None
+    detail: str = ""
+    path: Optional[str] = None
+    sha256: Optional[str] = None
+    size: Optional[int] = None
+    canvas: Optional[dict] = None
+    panel: Optional[dict] = None
+    sidecar_sha256: Optional[str] = None
 
 
 class FiguresTab(QWidget):
     status_message = Signal(str)
     checks_changed = Signal(str)                  # level counts, for the status bar
     image_defaults_changed = Signal(str)          # image id
+    kept = Signal(dict)                           # {sha256, path, timestamp_utc}: a Keep done
 
     def __init__(self, renderer: PanelRenderer, save: Callable[[], None],
                  before_gesture: Optional[Callable[[], None]] = None,
@@ -108,7 +130,15 @@ class FiguresTab(QWidget):
         self._check_timer.setInterval(LIVE_CHECK_MS)
         self._check_timer.timeout.connect(self._live_check)
         self.last_issues: list[C.Issue] = []
-        self.send_target: Optional[SendTarget] = None        # set_send_target() only
+        self.keep_target: Optional[KeepTarget] = None        # set_keep_target() only
+        self._keeping = False                                 # a Keep is in progress
+        self.last_kept: Optional[dict] = None                 # {sha256, path, timestamp_utc}
+        self.keep_question: Optional[QDialog] = None          # the consistency dialog of a live Keep
+        # Set by the main window: save without any dialog (a Keep requested
+        # on the live link), show a figure in front, raise the window.
+        self.save_quiet: Callable[[], bool] = lambda: self._save_project() is not False
+        self.reveal_figure: Callable[[str], None] = self.select_figure
+        self.raise_window: Callable[[], None] = lambda: None
         self._build()
         self._update_enabled()
 
@@ -176,13 +206,19 @@ class FiguresTab(QWidget):
                                            "OME-TIFF")
         for a in (self.a_check, self.a_export):
             button(a)
-        # Shown only when launched with --export-to / --figure (set_send_target).
-        self.a_send = action("Send to Pyblication", lambda: self.send_to_pyblication(),
-                             tip="Write this figure as a PDF to the panel file Pyblication "
-                                 "watches (a new version of the panel)")
-        self.a_send.setVisible(False)
-        self.send_btn = button(self.a_send)
-        self.send_btn.setVisible(False)
+        # Shown only when launched with --export-to / --figure (set_keep_target).
+        self.a_keep = action("Keep this version", lambda: self.keep_version(),
+                             tip="Write the figure Pyblication opened as a PDF to the panel "
+                                 "file Pyblication watches (a new version of the panel)")
+        self.a_keep.setVisible(False)
+        self.keep_btn = button(self.a_keep)
+        self.keep_btn.setVisible(False)
+        # "✓ Kept HH:MM:SS" next to the button for a few seconds after each
+        # Keep, from the button or from Pyblication (MainWindow._show_kept).
+        self.kept_note = QLabel("")
+        self.kept_note.setStyleSheet(KEPT_NOTE_STYLE)
+        self.kept_note.setVisible(False)
+        bar.addWidget(self.kept_note)
         button(self.a_export_sources)
         bar.addStretch(1)
         self.page_label = QLabel("")
@@ -367,7 +403,7 @@ class FiguresTab(QWidget):
         self.a_select_all.setEnabled(fig is not None)
         for a in (self.a_check, self.a_export, self.a_export_sources):
             a.setEnabled(bool(fig and fig.panels and self.workspace is not None))
-        self._update_send_state()
+        self._update_keep_state()
         can_undo = bool(ed and (ed.history.can_undo or ed.has_pending))
         self.a_undo.setEnabled(can_undo)
         self.a_redo.setEnabled(bool(ed and ed.history.can_redo))
@@ -387,59 +423,281 @@ class FiguresTab(QWidget):
             else:
                 a.setEnabled(fig is not None and n >= need.get(key, 1))
 
-    # ================================================== Send to Pyblication
-    def set_send_target(self, project_id: str, figure_id: str, path) -> None:
-        """Offer Send to Pyblication for this project and figure only."""
-        self.send_target = SendTarget(project_id, figure_id, Path(path))
-        self.a_send.setVisible(True)
-        self.send_btn.setVisible(True)
-        self._update_send_state()
+    # ================================================== Keep this version
+    def set_keep_target(self, project_id: str, figure_id: str, path) -> None:
+        """Offer Keep this version for this project and figure only."""
+        self.keep_target = KeepTarget(project_id, figure_id, Path(path))
+        self.a_keep.setVisible(True)
+        self.keep_btn.setVisible(True)
+        self._update_keep_state()
 
-    def _send_blocker(self) -> Optional[str]:
-        """Why Send is unavailable now (the tooltip), or None."""
-        t = self.send_target
+    def keep_figure(self) -> Optional[Figure]:
+        """The figure Pyblication opened, when its project is the open one."""
+        t = self.keep_target
+        p = self.project
+        if t is None or p is None or p.project.id != t.project_id:
+            return None
+        return p.figure(t.figure_id)
+
+    def _keep_blocker(self) -> Optional[str]:
+        """Why Keep is unavailable now (the tooltip), or None. The figure
+        need not be the one displayed: Keep always writes the figure
+        Pyblication opened."""
+        t = self.keep_target
         p = self.project
         if p is None or p.project.id != t.project_id:
-            return f"Open project {t.project_id} (the one Pyblication opened) to send it"
-        target = p.figure(t.figure_id)
-        if target is None:
+            return f"Open project {t.project_id} (the one Pyblication opened) to keep it"
+        if p.figure(t.figure_id) is None:
             return f"Figure {t.figure_id} is not in project “{p.project.name}”"
-        fig = self.current_figure()
-        if fig is None or fig.id != t.figure_id:
-            return f"Open figure “{target.name}” to send it"
         if self.workspace is None:
             return "No workspace"
         return None
 
-    def _update_send_state(self) -> None:
-        if self.send_target is None:
+    def _update_keep_state(self) -> None:
+        if self.keep_target is None:
             return
-        why = self._send_blocker()
-        self.a_send.setEnabled(why is None)
-        self.a_send.setToolTip(why or f"Write “{self.current_figure().name}” as a PDF to "
-                                      f"{self.send_target.path} (Pyblication records a new "
+        why = self._keep_blocker()
+        self.a_keep.setEnabled(why is None)
+        self.a_keep.setToolTip(why or f"Write “{self.keep_figure().name}” as a PDF to "
+                                      f"{self.keep_target.path} (Pyblication records a new "
                                       "version of the panel)")
-
-    def send_to_pyblication(self, confirm: Optional[Callable[[list[C.Issue]], bool]] = None
-                            ) -> Optional["X.ExportResult"]:
-        """Export the target figure as a one-page PDF (+ sidecar) to the
-        --export-to path, as export_figure does but without the file dialog:
-        staged and moved into place together, replacing only a previous
-        export of this project."""
-        t = self.send_target
-        if t is None or self._send_blocker() is not None:
-            return None
-        fig = self.current_figure()
-        if fig.page.n_pages > 1:
-            QMessageBox.warning(self, "Not sent to Pyblication",
-                                "Pyblication panels are one page; this figure has "
-                                f"{fig.page.n_pages}.")
-            return None
-        return self._run_export(t.path, X.ExportSettings(**SEND_SETTINGS), confirm, send=True)
 
     def _check_previous_export(self, path: Path, message: str) -> None:
         if not X.is_previous_export(self.project, path):
-            raise X.SendRefused(message.format(path=path))
+            raise X.KeepRefused(message.format(path=path))
+
+    def keep_version(self, *, interactive: bool = True,
+                     confirm: Optional[Callable[[list[C.Issue]], bool]] = None,
+                     on_done: Optional[Callable[[KeepResult], None]] = None
+                     ) -> Optional[KeepResult]:
+        """Keep this version: the figure Pyblication opened, as a one-page PDF
+        with its sidecar, to the --export-to path. Re-fitted first, then the
+        consistency check, then written staged (only over a previous export
+        of this project; the edit lock and the target are checked again
+        right before the files are replaced), logged (export.figure, with its
+        canvas records) and saved. The reply's canvas and panel are those of
+        that log entry.
+
+        interactive (the button): refusals and errors in dialogs, the
+        consistency dialog waits. Otherwise (a keep on the live link) the
+        only dialog is the consistency dialog, opened without blocking after
+        raising the window and showing the figure; no lock or save dialog
+        (a lost lock gives read_only), failures go to the status bar.
+        `confirm(issues)` replaces the consistency dialog (tests).
+        on_done(KeepResult) is called once, when the Keep has finished; the
+        result is returned when that happens before keep_version returns."""
+        if self.keep_target is None:
+            result = KeepResult(False, "error", "Keep this version is not available "
+                                "(Pycrograph was not opened with --export-to and --figure).")
+            if on_done is not None:
+                on_done(result)
+            return result
+        if self._keeping:
+            result = KeepResult(False, "busy", "A Keep is already in progress.")
+            if on_done is not None:
+                on_done(result)
+            return result
+        self._keeping = True
+        state: dict = {}
+
+        def finish(result: KeepResult) -> KeepResult:
+            self._keeping = False
+            self._busy(False)
+            state["result"] = result
+            if not interactive and not result.ok and result.reason != "cancelled":
+                self.status_message.emit(
+                    f"Keep this version (requested by Pyblication) failed: {result.detail}")
+            elif not result.ok and result.reason == "cancelled":
+                self.status_message.emit("Keep cancelled")
+            self._update_keep_state()
+            if on_done is not None:
+                on_done(result)
+            return result
+
+        try:
+            refused = self._keep_checks(interactive)
+            if refused is not None:
+                return finish(refused)
+            fig = self.keep_figure()
+            self._busy(True)
+            self._before_gesture()
+            self.flush()
+            # The fit height first: the check and the records see the final size.
+            self.editor_for(fig).refit("re-fitted before keep")
+            issues = (self.check_consistency() if fig is self.current_figure()
+                      else self._compute_issues(saturation=True, fig=fig))
+            if not issues:
+                return finish(self._keep_write(fig, [], interactive))
+            self._busy(False)
+            if confirm is not None or interactive:
+                ok = confirm(issues) if confirm is not None else self._ask_consistency(fig, issues)
+                if not ok:
+                    return finish(KeepResult(False, "cancelled", "The consistency check was "
+                                             "cancelled in Pycrograph."))
+                return finish(self._keep_write(fig, issues, interactive))
+
+            def answered(accepted: bool) -> None:
+                if not accepted:
+                    finish(KeepResult(False, "cancelled",
+                                      "The consistency check was cancelled in Pycrograph."))
+                    return
+                try:
+                    again = self._keep_checks(False)          # the dialog may have been open a while
+                    current = self.keep_figure()
+                    finish(again if again is not None
+                           else self._keep_write(current, issues, False))
+                except Exception as exc:  # noqa: BLE001 (never leave _keeping set)
+                    finish(KeepResult(False, "error", f"Unexpected error: {exc}"))
+            self._ask_consistency_without_blocking(fig, issues, answered)
+            return state.get("result")
+        except Exception:
+            self._keeping = False
+            self._busy(False)
+            raise
+
+    def _busy(self, on: bool) -> None:
+        """A synchronous Keep: "Keeping…" and a wait cursor first."""
+        if on and not getattr(self, "_busy_cursor", False):
+            self._busy_cursor = True
+            self.status_message.emit("Keeping…")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+        elif not on and getattr(self, "_busy_cursor", False):
+            self._busy_cursor = False
+            QApplication.restoreOverrideCursor()
+
+    def _ask_consistency(self, fig: Figure, issues: list[C.Issue]) -> bool:
+        from .export_dialogs import ConsistencyDialog
+        self.reveal_figure(fig.id)
+        dlg = ConsistencyDialog(issues, self.canvas.select_ids, "export", self)
+        return dlg.exec() == QDialog.Accepted
+
+    def _ask_consistency_without_blocking(self, fig: Figure, issues: list[C.Issue],
+                                          answered: Callable[[bool], None]) -> None:
+        """A Keep requested on the live link: raise the window, show the
+        figure, open the consistency dialog (window-modal, no nested event
+        loop) and call answered(accepted) when the user has answered."""
+        from .export_dialogs import ConsistencyDialog
+        self.raise_window()
+        self.reveal_figure(fig.id)
+        dlg = ConsistencyDialog(issues, self.canvas.select_ids, "export", self)
+        dlg.setWindowModality(Qt.WindowModal)
+        self.keep_question = dlg
+
+        def done(code: int) -> None:
+            self.keep_question = None
+            dlg.deleteLater()
+            answered(code == QDialog.Accepted)
+        dlg.finished.connect(done)
+        dlg.open()
+
+    def _keep_checks(self, interactive: bool) -> Optional[KeepResult]:
+        """None if the Keep may go on, else why not (shown when interactive)."""
+        t = self.keep_target
+        title = "Not kept"
+        if self.is_read_only():
+            if interactive:
+                self._refuse_export_read_only()
+            return KeepResult(False, "read_only", "The project is open read-only in Pycrograph.")
+        p = self.project
+        if p is None or p.project.id != t.project_id:
+            detail = (f"Project {t.project_id} is not open in Pycrograph"
+                      + (f" ({p.project.id} is open)." if p is not None else "."))
+            if interactive:
+                QMessageBox.warning(self, title, detail)
+            return KeepResult(False, "error", detail)
+        fig = p.figure(t.figure_id)
+        if fig is None:
+            detail = f"Figure {t.figure_id} is not in project “{p.project.name}”."
+            if interactive:
+                QMessageBox.warning(self, title, detail)
+            return KeepResult(False, "error", detail)
+        if fig.page.n_pages > 1:
+            detail = f"Pyblication panels are one page; this figure has {fig.page.n_pages}."
+            if interactive:
+                QMessageBox.warning(self, title, detail)
+            return KeepResult(False, "error", detail)
+        if not fig.panels:
+            detail = f"Figure “{fig.name}” is empty."
+            if interactive:
+                QMessageBox.warning(self, title, detail)
+            return KeepResult(False, "error", detail)
+        if self.workspace is None:
+            return KeepResult(False, "error", "No workspace.")
+        if self.edit_lock_lost(action="export", quiet=not interactive):
+            return KeepResult(False, "read_only", "Another Pycrograph took over editing this "
+                              "project; this window is now read-only.")
+        path = t.path
+        try:
+            self._check_previous_export(
+                path, "{path} exists and wasn't exported from this project; not overwritten.")
+        except X.KeepRefused as exc:
+            if interactive:
+                QMessageBox.warning(self, title, str(exc))
+            return KeepResult(False, "refused", str(exc))
+        except OSError as exc:
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not read {path}:\n{exc}")
+            return KeepResult(False, "error", f"Could not read {path}: {exc}")
+        return None
+
+    def _keep_write(self, fig: Figure, issues: list[C.Issue], interactive: bool) -> KeepResult:
+        path = self.keep_target.path
+        title = "Not kept"
+
+        def recheck() -> None:
+            if self.edit_lock_lost(action="export", quiet=True):
+                raise X.EditLockLost("Another Pycrograph took over editing this project while "
+                                     "keeping; nothing was written.")
+            self._check_previous_export(path, "{path} changed while keeping; not overwritten.")
+        self._busy(True)
+        try:
+            result = X.export_figure(self.workspace, self.project, fig, self.renderer, path,
+                                     X.ExportSettings(**KEEP_SETTINGS),
+                                     overridden=[i.to_dict() for i in issues] or None,
+                                     before_replace=recheck)
+        except X.EditLockLost as exc:
+            if interactive:
+                QMessageBox.warning(self, title, str(exc))
+            return KeepResult(False, "read_only", str(exc))
+        except X.KeepRefused as exc:
+            if interactive:
+                QMessageBox.warning(self, title, str(exc))
+            return KeepResult(False, "refused", str(exc))
+        except X.ExportRefused as exc:
+            if interactive:
+                QMessageBox.warning(self, title, str(exc))
+            return KeepResult(False, "error", str(exc))
+        except (OSError, X.PdfPageBoxError) as exc:
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not write {path}:\n{exc}")
+            return KeepResult(False, "error", f"Could not write {path}: {exc}")
+        finally:
+            self._busy(False)
+        entry = self.project.operation_log[-1]
+        value = entry.new_value if isinstance(entry.new_value, dict) else {}
+        saved = self._save() if interactive else self.save_quiet()
+        if not saved:
+            detail = (f"{path.name} was written, but the project could not be saved, so this "
+                      "Keep is not recorded in its log.")
+            if interactive:
+                QMessageBox.warning(self, "Keep not recorded", detail)
+            self.status_message.emit(f"{path.name} written but not recorded (project not saved)")
+            return KeepResult(False, "error", detail)
+        sha = result.file_sha256[str(path)]
+        when = datetime.now(timezone.utc).replace(microsecond=0)
+        self.last_kept = {"sha256": sha, "path": str(path), "timestamp_utc": when.isoformat()}
+        self.status_message.emit(f"Kept this version: {path.name}"
+                                 + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
+        if result.sync_warning:
+            if interactive:
+                QMessageBox.warning(self, "Keep this version", result.sync_warning)
+            else:
+                self.status_message.emit(f"Kept this version: {path.name} — {result.sync_warning}")
+        self.kept.emit(dict(self.last_kept))
+        return KeepResult(True, path=str(path), sha256=sha, size=path.stat().st_size,
+                          canvas=value.get("canvas"), panel=value.get("panel"),
+                          sidecar_sha256=result.sidecar_sha256)
 
     # ============================================================ project
     def set_project(self, project: Optional[Project]) -> None:
@@ -1474,8 +1732,8 @@ class FiguresTab(QWidget):
             return
         self.run_checks(full=False)
 
-    def _compute_issues(self, saturation: bool) -> list[C.Issue]:
-        fig = self.current_figure()
+    def _compute_issues(self, saturation: bool, fig: Optional[Figure] = None) -> list[C.Issue]:
+        fig = fig or self.current_figure()
         if fig is None or self.project is None:
             return []
         ws, project = self.workspace, self.project
@@ -1524,38 +1782,23 @@ class FiguresTab(QWidget):
         return self._run_export(path, settings, confirm)
 
     def _run_export(self, path, settings: "X.ExportSettings",
-                    confirm: Optional[Callable[[list[C.Issue]], bool]] = None, *,
-                    send: bool = False) -> Optional["X.ExportResult"]:
-        """export_figure, and Send to Pyblication (send=True): the target is
-        first checked (only a previous export of this project is replaced).
-        Every export is staged and moved into place together; right before,
-        the edit lock (and for Send the target) is checked again. A fit
-        height is re-fitted first, so the check and the records see the
-        final size."""
+                    confirm: Optional[Callable[[list[C.Issue]], bool]] = None
+                    ) -> Optional["X.ExportResult"]:
+        """export_figure, staged and moved into place together; right before,
+        the edit lock is checked again. A fit height is re-fitted first, so
+        the check and the records see the final size."""
         fig = self.current_figure()
         if fig is None or self.workspace is None or self._refuse_export_read_only():
             return None
-        refused_title = "Not sent to Pyblication" if send else "Export refused"
+        refused_title = "Export refused"
         if self.edit_lock_lost(action="export"):
             return None
         path = Path(path)
-        if send:
-            try:
-                self._check_previous_export(
-                    path, "{path} exists and wasn't exported from this project; not overwritten.")
-            except X.SendRefused as exc:
-                QMessageBox.warning(self, refused_title, str(exc))
-                return None
-            except OSError as exc:
-                QMessageBox.critical(self, "Send error", f"Could not read {path}:\n{exc}")
-                return None
 
         def recheck() -> None:
             if self.edit_lock_lost(action="export", quiet=True):
-                raise X.ExportRefused("Another Pycrograph took over editing this project while "
-                                      "exporting; nothing was written.")
-            if send:
-                self._check_previous_export(path, "{path} changed while sending; not overwritten.")
+                raise X.EditLockLost("Another Pycrograph took over editing this project while "
+                                     "exporting; nothing was written.")
         self._before_gesture()
         self.editor_for(fig).refit("re-fitted before export")
         issues = self.check_consistency()
@@ -1567,7 +1810,7 @@ class FiguresTab(QWidget):
             else:
                 ok = confirm(issues)
             if not ok:
-                self.status_message.emit("Send cancelled" if send else "Export cancelled")
+                self.status_message.emit("Export cancelled")
                 return None
         self._before_gesture()
         try:
@@ -1579,8 +1822,7 @@ class FiguresTab(QWidget):
             self.status_message.emit(f"{refused_title}: {exc}")
             return None
         except (OSError, X.PdfPageBoxError) as exc:
-            QMessageBox.critical(self, "Send error" if send else "Export error",
-                                 f"Could not write {path}:\n{exc}")
+            QMessageBox.critical(self, "Export error", f"Could not write {path}:\n{exc}")
             return None
         if not self._save():
             QMessageBox.warning(self, "Export not recorded",
@@ -1588,16 +1830,11 @@ class FiguresTab(QWidget):
                                 "the export is not recorded in its log.")
             self.status_message.emit(f"{path.name} written but not recorded (project not saved)")
             return result
-        if send:
-            self.status_message.emit(f"Sent to Pyblication: {path.name}"
-                                     + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
-        else:
-            self.status_message.emit(
-                f"Exported {plural(len(result.files), 'file')} + {result.sidecar.name}"
-                + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
+        self.status_message.emit(
+            f"Exported {plural(len(result.files), 'file')} + {result.sidecar.name}"
+            + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
         if result.sync_warning:
-            QMessageBox.warning(self, "Send to Pyblication" if send else "Export",
-                                result.sync_warning)
+            QMessageBox.warning(self, "Export", result.sync_warning)
         return result
 
     def _refuse_export_read_only(self) -> bool:

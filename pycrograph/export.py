@@ -103,8 +103,14 @@ class ExportRefused(RuntimeError):
     """The export cannot be made faithfully (missing / modified source)."""
 
 
-class SendRefused(ExportRefused):
-    """Send to Pyblication declined to overwrite the target file."""
+class KeepRefused(ExportRefused):
+    """Keep this version declined to overwrite the target file (it is not a
+    previous export of this project)."""
+
+
+class EditLockLost(ExportRefused):
+    """Another window took this project's edit lock over while exporting:
+    nothing was installed (the log could not record it)."""
 
 
 class PdfPageBoxError(RuntimeError):
@@ -256,7 +262,7 @@ def _install(pairs: list[tuple[Path, Path]],
              before_replace: Optional[Callable[[], None]]) -> Optional[str]:
     """Move staged files onto their final names, all or nothing.
 
-    Each staged file is fsynced, before_replace() runs (it raises SendRefused
+    Each staged file is fsynced, before_replace() runs (it raises KeepRefused
     when a target changed meanwhile), each existing target is backed up
     (".<name>.bak.part"), then the files are os.replace()d in order (sidecar
     first, PDF last: when the PDF appears, its sidecar is already there).

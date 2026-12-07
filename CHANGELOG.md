@@ -54,20 +54,46 @@ All notable changes to Pycrograph are documented here. The format follows
   taken over turns read-only before its next save.
 - Projects saved by a newer Pycrograph are listed as "(needs a newer
   Pycrograph)"; opening one is refused.
-- **Send to Pyblication.** With `--project ID --figure FIGURE_ID --export-to
-  PATH.pdf` (as Pyblication's plugin launches it), a "Send to Pyblication"
+- **Keep this version.** With `--project ID --figure FIGURE_ID --export-to
+  PATH.pdf` (as Pyblication's plugin launches it), a "Keep this version"
   action in the toolbar and in the Figures tab writes that figure, and only
-  that one, as a one-page PDF with its provenance sidecar to PATH. It goes
-  through the read-only refusal, the consistency check and source
-  verification, and logs one `export.figure` entry naming the final files.
+  that one, whichever is displayed, as a one-page PDF with its provenance
+  sidecar to PATH. A fit height is re-fitted first, then the consistency
+  check, then the write: the log entry's records describe the file exactly. It
+  goes through the read-only refusal, the edit lock and source verification,
+  and logs one `export.figure` entry naming the final files.
   - Both files are written as hidden `.part` files, then moved into place
     together: the sidecar first, the PDF last. Any failure leaves both as they
     were and logs nothing.
   - It only replaces a file that was exported from the same project.
-  - Invalid options are explained once, and the app starts normally.
+  - Each Keep, from the button or requested by Pyblication, shows "✓ Kept
+    HH:MM:SS" next to the button for a few seconds, and "Kept HH:MM:SS ·
+    file · sha…" in the status bar until the next one.
+  - Invalid options are explained once ("Opened from Pyblication"), and the app
+    starts normally.
+- **Live link with Pyblication** (PysternBlot's live-link protocol v1,
+  unchanged). With `--preview-to PATH.pdf --link NAME [--canvas JSON]` as well:
+  - a **live preview** of that figure is written to PATH 500 ms after each
+    change (atomically; the export's layout and page box; rasters capped at the
+    preset's dpi, with its own cache; a fit height measured, never stored;
+    nothing logged; only when the figure or its images changed);
+  - a **local socket** answers `ping`, `status` (with `figure_id`,
+    `figure_name`) and `keep` (Keep this version; the only dialog is the
+    consistency check, which never blocks the link; `ok` only if the project
+    was saved; adds `sidecar_sha256`), and sends `closing` and `read_only`;
+  - a **`--canvas`** request (a catalog preset or a custom page, and the panel)
+    is offered once at launch: use it, use it and scale the content, or keep
+    the current size; one logged change, one undo step. One that cannot be
+    applied is reported in the status bar and in `canvas_request`.
 - Plugin: `open_project_send(project_id, project_path, export_to,
-  provenance)`, an optional extension of protocol 1. It launches Pycrograph
-  with `--export-to` and the figure from `provenance["figure"]["id"]`.
+  provenance)` and `open_project_live(..., preview_to=, link=, canvas=None)`
+  (`describe()["live_link"] == 1`), optional extensions of protocol 1. They
+  launch Pycrograph with `--export-to` and the figure from
+  `provenance["figure"]["id"]` (and the live options).
+- Selfcheck: QtNetwork (a local server listens and closes); the macOS and
+  Windows builds check that QtNetwork is bundled.
+- `tools/live_link_probe.py` (development only) stands in for Pyblication on a
+  synthetic project in a temporary workspace.
 
 ### Changed
 - New figures are fit to their content (landscape presets, i.e. slides, stay
@@ -76,7 +102,7 @@ All notable changes to Pycrograph are documented here. The format follows
   **Panel** part (width: full page, one of the publisher's widths or typed;
   height: fit or fixed). Custom no longer ties the page to the panel.
 - Every export is written to hidden `.part` files and moved into place, as
-  Send already was. The edit lock is checked before an export or archive
+  Keep this version is. The edit lock is checked before an export or archive
   starts and again right before the files are replaced; a project taken over
   meanwhile gets nothing written. If the save after an export fails, a dialog
   says the file was written but not recorded.

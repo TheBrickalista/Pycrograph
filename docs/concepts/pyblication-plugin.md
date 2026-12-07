@@ -61,6 +61,12 @@ extension of protocol 1. It starts Pycrograph like `open_project`, with
 Without a figure id it raises `ValueError` and starts nothing; Pyblication then
 falls back to `open_project`.
 
+**`open_project_live(id, path, export_to, provenance, *, preview_to, link,
+canvas=None)`** (`describe()["live_link"] == 1`) adds the live link:
+`--preview-to preview_to --link link` and, if given, `--canvas` (the dict as
+compact JSON). Without a figure id, with an empty `preview_to` or `link`, or a
+`canvas` that is not a dict, it raises `ValueError` and starts nothing.
+
 ## Files reported for an export
 
 | Name in the tree | Role | File | SHA-256 given |
@@ -107,7 +113,7 @@ lay text out differently.
 - the status of the project's hash-chained log (`ok`, `broken`, …);
 - the Pycrograph version.
 
-## Send to Pyblication
+## Keep this version
 
 Pyblication watches each panel's file, for example `panels/cells.pdf` in its
 workspace, and records every new content as a new version of the panel. To
@@ -117,20 +123,29 @@ update a panel from Pycrograph, Pyblication starts it with:
 python -m pycrograph --project <project id> --figure <figure id> --export-to /…/panels/cells.pdf
 ```
 
-A **Send to Pyblication** button then appears in the toolbar and next to
-**Export…** in the Figures tab. It is enabled only while that project is open and
-that figure is the current one; otherwise its tooltip says what to open. If the
-project or the figure is not found, the app opens normally and the button stays
-disabled.
+A **Keep this version** button then appears in the toolbar and next to
+**Export…** in the Figures tab. It is enabled while that project is open,
+whichever figure is displayed: it always writes the figure Pyblication opened.
+If the project is not found, the app opens normally and the button stays
+disabled; its tooltip says why.
 
-**Sending** is the figure export, without the file dialog:
+**Keeping** is the figure export, without the file dialog:
 
 - Fixed settings: PDF, no information page, sources re-hashed, a modified source
   refused.
-- It goes through the read-only refusal, the consistency check (with its
-  "Export anyway" choice) and the source checks.
+- A fit height is re-fitted first; then the consistency check (with its
+  "Export anyway" choice) and the source checks; then the file is written and
+  its records (`canvas`, `panel`, …) logged, so they describe the file exactly.
+- It goes through the read-only refusal and the edit lock (checked before and
+  again right before the files are replaced).
 - It logs one `export.figure` entry and saves the project, like any export.
-- A figure with more than one page is refused: Pyblication panels are one page.
+- A figure with more than one page, or an empty one, is refused: Pyblication
+  panels are one page.
+- Each Keep, from the button or requested by Pyblication, shows "✓ Kept
+  HH:MM:SS" next to the button for a few seconds; the status bar keeps "Kept
+  HH:MM:SS · file · sha…" until the next one. Every Keep writes a new file
+  (the PDF records when it was made), so Pyblication records a new version
+  each time.
 
 **Writing safely.** The PDF and its sidecar (`cells.pdf.provenance.json`) are
 first written as hidden `.cells.pdf.part` and `.cells.pdf.provenance.json.part`
@@ -147,15 +162,66 @@ entry and the sidecar name the final files.
 
 **Overwriting.** An existing `cells.pdf` is replaced only if it is an export of
 the same project, that is, if its SHA-256 is one recorded by that project's
-log. Otherwise the send is refused before anything is rendered: "… exists and
+log. Otherwise the Keep is refused before anything is rendered: "… exists and
 wasn't exported from this project; not overwritten." The file is checked again
-right before the moves: "… changed while sending; not overwritten." The sidecar
+right before the moves: "… changed while keeping; not overwritten." The sidecar
 next to it is replaced along with the PDF.
 
 Launched without `--export-to` and `--figure`, Pycrograph works exactly as
 before. If those options can't be used (one without the other, no `--project`,
 a relative path, not a `.pdf`, or a folder that doesn't exist), the app starts
-normally and says why, once.
+normally and says why, once, in a dialog titled "Opened from Pyblication".
+
+## Live link
+
+With `open_project_live`, Pyblication also passes `--preview-to`, `--link` and
+optionally `--canvas`. Pycrograph implements PysternBlot's
+[live-link protocol](https://github.com/TheBrickalista/PysternBlot/blob/main/docs/live-link-protocol.md) (version 1) unchanged: the launch options, the
+JSON-lines socket (`ping`, `status`, `keep`), the reply reasons (`read_only`,
+`refused`, `busy`, `cancelled`, `error`), the events (`closing`, `read_only`)
+and `canvas_request`. Read that document for the contract; what follows is what
+is particular to Pycrograph.
+
+- **Options.** `--preview-to`, `--link` and `--canvas` work only together with
+  `--project` and a valid `--export-to` and `--figure`; otherwise they are
+  ignored and the "Opened from Pyblication" dialog (and stderr) says so. A
+  `--canvas` that cannot be applied (unknown preset, a page that is not the
+  preset's within 0.01 mm, sizes outside 10–2000 mm) goes to the status bar,
+  stderr and `canvas_request` in every `status` and `keep` reply.
+- **The canvas question.** When the figure is not laid out as asked, Pycrograph
+  asks once, before the link starts: *Use it and scale the content* (offered
+  only when the new panel would cut what is drawn), *Use it*, or *Keep the
+  current size*. The question says when the labels' default text size would
+  change. Accepting is one logged change and one undo step, noted "Requested by
+  Pyblication at launch"; the first preview already shows it. `preset: null`
+  gives a Custom page that keeps the figure's dpi, font and thinnest line. A
+  figure with several pages cannot take a canvas (`canvas_request` error).
+- **Live preview.** 500 ms after each successful save, the figure Pyblication
+  opened (whichever is displayed) is written to `--preview-to` through a hidden
+  `.part` file, by the export's own layout and PDF writer: same page box, text
+  and image positions as Keep. Each panel's raster is capped at its size at the
+  preset's dpi, rendered with the preview's own cache. A fit height is measured,
+  not stored: the preview never changes the project, its log or the undo stack.
+  No sidecar, nothing logged. It is written only when what the figure is drawn
+  from changed (or after Pyblication connects), never in read-only mode, and
+  not while no client is connected after one has left. A panel that cannot be
+  rendered means no write and a status-bar message.
+- **`status`** adds `figure_id` and `figure_name`; `canvas` and `panel` are the
+  figure's, with a fit height as measured now.
+- **`keep`** runs Keep this version. The only dialog it may open is the
+  consistency check, raised with the figure and never blocking the link (a
+  second `keep` meanwhile is `busy`; `status` still answers). No lock or save
+  dialog: a lost edit lock replies `read_only` and sends the `read_only` event.
+  It replies `ok` only if the project was saved; a file written but not
+  recorded replies `error` and says so. The reply's `canvas` and `panel` are
+  those of the `export.figure` entry (and so of `identify`); it adds
+  `sidecar_sha256`. `cancelled` means the consistency dialog was cancelled.
+  Keep is synchronous: a wait cursor and "Keeping…" in the status bar.
+- `busy` also covers any open Pycrograph dialog.
+
+`tools/live_link_probe.py` (development only) stands in for Pyblication: it
+builds a synthetic project in a temporary workspace, launches Pycrograph with
+the live options and lets you type `ping`, `status`, `keep`.
 
 ## Several windows or installations
 

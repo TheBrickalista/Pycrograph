@@ -136,6 +136,22 @@ jobs:
           }
           if ($fail) { exit 1 }
 
+      - name: Check QtNetwork is bundled
+        run: |
+          # The live link with Pyblication (ui/live_link.py) needs QtNetwork.
+          # The one-file exe unpacks at run time, so look in PyInstaller's
+          # build tree (the TOC it packed) as well as dist.
+          $hits = Get-ChildItem -Recurse -Path build, dist -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like "QtNetwork*" -or $_.Name -like "Qt6Network*" }
+          $toc = Get-ChildItem -Recurse -Path build -Include *.toc -ErrorAction SilentlyContinue |
+            Select-String -Pattern "Qt6Network|QtNetwork" -List
+          if (-not $hits -and -not $toc) {
+            Write-Host "::error::QtNetwork is not in the bundle; the live link with Pyblication cannot work."
+            exit 1
+          }
+          $hits | Select-Object -First 5 | ForEach-Object { Write-Host "  $($_.FullName)" }
+          $toc | Select-Object -First 3 | ForEach-Object { Write-Host "  $($_.Path)" }
+
       - name: Selfcheck built exe
         run: |
           # The exe is a GUI-subsystem (no console) build: run it via
@@ -153,7 +169,7 @@ jobs:
             exit 1
           }
           # Offline selfcheck (pycrograph/selfcheck.py): metadata, resources,
-          # Qt plugins, register -> render -> PDF/PNG export.
+          # Qt plugins, QtNetwork (QLocalServer), register -> render -> PDF/PNG export.
           if ($code -eq 0) {
             Write-Host "selfcheck passed"
           } else {
