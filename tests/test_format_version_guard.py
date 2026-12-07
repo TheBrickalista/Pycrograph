@@ -17,6 +17,7 @@ from pycrograph.models import PROJECT_FORMAT_VERSION, Project
 # format_version -> sha256 of the normalised JSON schema of Project.
 FINGERPRINTS = {
     5: "aa0c66e881d9188bd3ecdbac5863b70c6761c14fb18d6b5ce37637756ab55075",
+    6: "db8bde58c9edb25ac2977b7ac7b3b6980384f5b6c241f38a06d8e5cbd6fd56f8",
 }
 
 

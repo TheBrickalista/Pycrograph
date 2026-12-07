@@ -32,6 +32,10 @@ Guarantees:
   and hashes files; it never writes anywhere and ignores edit locks.
   open_project() and open_project_send() only launch the app.
 
+Canvas keys: identify() copies ``canvas``, ``panel``, ``scale``, ``images``
+and ``warnings`` from the matched export.figure entry into the provenance,
+verbatim, when the entry has them (one-page exports); absent otherwise.
+
 Optional extension (not part of protocol 1; Pyblication ignores keys it does
 not know, so PROTOCOL stays 1):
 
@@ -62,6 +66,10 @@ from . import __version__
 from .paths import WORKSPACE_ENV, default_workspace
 
 PROTOCOL = 1
+# Keys of an export.figure entry that identify() copies into the provenance
+# verbatim when present (Pyblication's canvas keys; Pycrograph writes no
+# "scale").
+CANVAS_RECORD_KEYS = ("canvas", "panel", "scale", "images", "warnings")
 EXTENSIONS = [".pdf", ".svg", ".png", ".tif", ".tiff"]   # export.FORMATS (+ ".tif")
 _CHUNK = 4 << 20
 _HEX = re.compile(r"^[0-9a-f]{64}$")
@@ -354,6 +362,11 @@ def identify(export_path: str) -> Optional[dict[str, Any]]:
     }
     if others:
         provenance["also_logged_in"] = others
+    # Canvas keys (one-page exports), verbatim from the entry; absent, never
+    # null, when the entry has none (docs/concepts/pyblication-plugin.md).
+    for key in CANVAS_RECORD_KEYS:
+        if key in value:
+            provenance[key] = value[key]
 
     members = [{"path": str(path.absolute()), "role": "project", "name": "project.json"}]
     if sidecar_path is not None:

@@ -47,7 +47,10 @@ SOURCES_TYPE = "pycrograph.source_export"
 #      message, panel_ids}]
 #   2  ... [{level: critical|major|minor, code, rule, message, panel_ids}]
 #      (consistency.RULES; `code` values unchanged)
-SIDECAR_VERSION = 2
+#   3  one-page exports: canvas, panel, images, canvas_warnings ({code,
+#      message}: the `warnings` of the export's log entry, canvas.py;
+#      the sidecar's own `warnings`, strings, are unchanged)
+SIDECAR_VERSION = 3
 # Source-data sidecar (*.sources.provenance.json): unchanged, still 1.
 SOURCES_SIDECAR_VERSION = 1
 
@@ -198,7 +201,15 @@ def panel_record(project: Project, figure: Figure, panel: Panel, index: int,
 def figure_sidecar(project: Project, figure: Figure, settings: dict[str, Any], files: list[str],
                    sources: dict[str, dict[str, Any]], log_chain: dict[str, Any],
                    generated_utc: str, consistency: Optional[list[dict]] = None,
-                   warnings: Optional[list[str]] = None) -> dict[str, Any]:
+                   warnings: Optional[list[str]] = None,
+                   canvas: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """`canvas`: canvas.records() of a one-page export (canvas, panel,
+    images, warnings), written as canvas / panel / images /
+    canvas_warnings; absent otherwise."""
+    extra: dict[str, Any] = {}
+    if canvas:
+        extra = {"canvas": canvas["canvas"], "panel": canvas["panel"], "images": canvas["images"],
+                 "canvas_warnings": canvas["warnings"]}
     return {
         "report_type": SIDECAR_TYPE, "report_version": SIDECAR_VERSION,
         "generated_utc": generated_utc,
@@ -212,4 +223,5 @@ def figure_sidecar(project: Project, figure: Figure, settings: dict[str, Any], f
         "warnings": warnings or [],
         "panels": [panel_record(project, figure, p, k, sources.get(p.image_id))
                    for k, p in enumerate(figure.panels, start=1)],
+        **extra,
     }

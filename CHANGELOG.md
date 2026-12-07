@@ -7,6 +7,37 @@ All notable changes to Pycrograph are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Canvas: page and panel.** The figure editor shows the journal's page as a
+  white sheet, with the panel (the part that is exported) outlined on it, the
+  rest shaded, and dashed guides at the publisher's other widths. Drag the
+  panel's right edge (and its bottom edge when the height is fixed) to resize
+  it, in 0.5 mm steps; one logged change on release. No handles in read-only
+  or with several pages, and none of this reaches an export.
+- **Fit height** (`PageSetup.height_mode`: `fit` or `fixed`). A fit panel's
+  bottom follows the lowest panel or outside label, measured as Qt draws it
+  (stacked labels, long vertical labels): nothing drawn is cut. Its top and
+  left never move and the content is never moved. It is re-fitted at every
+  edit, undo and redo; after a change to stains, tags, key-values or dataset
+  names and membership (logged as `figure.page.fit`, not an undo step); and
+  before an export. Opening or showing a figure never writes.
+  Fit needs one portrait page; an empty figure takes the preset's maximum
+  height.
+- **Scale content to panel width** (*Size ▾*), also offered when a new panel
+  size would cut content: every panel is scaled by the largest factor at
+  which what is drawn fits (crops, text and line widths unchanged), one undo
+  step with the size change. When no factor fits, it says so; when outside
+  labels then overlap another panel, the status bar says which (nothing is
+  moved).
+- **Exact export size.** A PDF's MediaBox and TrimBox are the panel size to
+  the micrometre (Qt rounds to whole points: up to 0.1 mm off), on every page
+  and the info page; an SVG's width and height are exact. Content is drawn
+  1:1 (text at its point size, lines at their width).
+- **Canvas records.** A one-page export's `export.figure` log entry records
+  `canvas` (preset, page size), `panel` (width, height or fit height),
+  `images` (native pixels, effective ppi) and `warnings` (one per code:
+  `low_ppi`, `too_wide`, `too_tall`, `content_overflow`, `font_out_of_range`,
+  `line_too_thin`). The sidecar (version 3) has the same, the warnings as
+  `canvas_warnings`. The plugin's `identify()` passes them on.
 - Pyblication plugin (plugin protocol v1, `pycrograph.plugin`, entry point
   `pyblication.plugins`): Pyblication can tell which project and figure produced
   an exported file. It gets the project file, the provenance sidecar and the raw
@@ -39,6 +70,18 @@ All notable changes to Pycrograph are documented here. The format follows
   with `--export-to` and the figure from `provenance["figure"]["id"]`.
 
 ### Changed
+- New figures are fit to their content (landscape presets, i.e. slides, stay
+  fixed). Existing figures keep a fixed height, size and layout.
+- *Page setup* has a **Page** part (the preset, or a Custom page size) and a
+  **Panel** part (width: full page, one of the publisher's widths or typed;
+  height: fit or fixed). Custom no longer ties the page to the panel.
+- Every export is written to hidden `.part` files and moved into place, as
+  Send already was. The edit lock is checked before an export or archive
+  starts and again right before the files are replaced; a project taken over
+  meanwhile gets nothing written. If the save after an export fails, a dialog
+  says the file was written but not recorded.
+- The consistency check's "off page" uses the measured label extents on all
+  four sides when the editor or an export has them.
 - A save never overwrites a `project.json` written meanwhile by a newer
   Pycrograph, nor one it cannot read: its format is checked from the file
   (fully parsed when the version is not at the start), never guessed.
@@ -46,7 +89,10 @@ All notable changes to Pycrograph are documented here. The format follows
   `pycrograph.app.default_workspace` still works.
 
 ### Compatibility
-- Project format unchanged: 5. The `.lock` file is not project data: it is never
+- Project format 6 (`PageSetup.height_mode`). Format 5 projects are migrated on
+  load: every existing figure becomes `fixed`, so nothing moves or resizes.
+  Older Pycrograph versions refuse format 6 projects.
+- The `.lock` file is not project data: it is never
   archived and can be deleted when no Pycrograph is running.
 
 ## [0.2.2] - 2026-11-25

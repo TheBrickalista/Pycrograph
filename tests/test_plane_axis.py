@@ -259,11 +259,11 @@ def test_v4_to_v5_migration(workspace, zstack):
     out, old = migrate_project_dict(json.loads(path.read_text()))
     assert old == 4 and out["images"][ref.id]["plane_axis_override"] is None
     q = workspace.load_project(p.project.id)
-    assert q.project.format_version == PROJECT_FORMAT_VERSION == 5
+    assert q.project.format_version == PROJECT_FORMAT_VERSION >= 5
     assert q.images[ref.id].plane_axis_override is None
     assert q.images[ref.id].metadata.shape.Z == 7                       # as imported
     last = q.operation_log[-1]
-    assert last.operation == "project.migrate" and (last.old_value, last.new_value) == (4, 5)
+    assert last.operation == "project.migrate" and (last.old_value, last.new_value) == (4, PROJECT_FORMAT_VERSION)
     assert verify_log_chain(q).status == "ok"
 
 

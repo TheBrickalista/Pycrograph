@@ -421,21 +421,19 @@ def test_a_change_between_render_and_replace_is_never_overwritten(app, setup, di
     assert len(w.project.operation_log) == n and _leftovers(path.parent) == []
 
 
-# ================================================= normal export unchanged
-def test_the_export_dialog_path_writes_directly_as_before(app, setup, dialogs, monkeypatch,
-                                                          tmp_path):
+# ================================================= normal export: staged too
+def test_the_export_dialog_path_is_staged_and_rechecks_the_lock(app, setup, dialogs, tmp_path):
+    """The normal Export is staged like Send (a PDF is patched to its exact
+    page box before it is moved into place), and the edit lock is checked
+    again right before the files are replaced."""
     w, _fig, _path = setup
     out = tmp_path / "normal"
     out.mkdir()
-
-    def no_replace(src, dst, *a, **k):
-        if Path(dst).parent == out:
-            raise AssertionError("normal export must not stage")
-        return os.replace(src, dst, *a, **k)
-    monkeypatch.setattr(X, "part_path", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
-    monkeypatch.setattr(X, "_install", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
     statuses = []
     w.figures_tab.status_message.connect(statuses.append)
+    calls = []
+    real = w.figures_tab.edit_lock_lost
+    w.figures_tab.edit_lock_lost = lambda **k: calls.append(k) or real(**k)
     result = w.figures_tab.export_figure(out / "fig.pdf", X.ExportSettings("pdf"),
                                          confirm=lambda i: True)
     assert result is not None and result.sync_warning is None
@@ -445,6 +443,7 @@ def test_the_export_dialog_path_writes_directly_as_before(app, setup, dialogs, m
                                      "sha256": sha256_file(out / "fig.pdf")}]
     assert statuses[-1].startswith("Exported 1 file + fig.pdf.provenance.json")
     assert dialogs == []
+    assert [c.get("quiet", False) for c in calls] == [False, True]      # before, and at replace
 
 
 # ==================================================================== plugin

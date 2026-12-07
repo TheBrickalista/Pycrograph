@@ -29,6 +29,22 @@ If the same file is logged in several projects, the most recent entry wins and
 the other projects are listed in `also_logged_in`. A file that is not a
 Pycrograph export of this workspace returns nothing.
 
+For a one-page figure export, the provenance also carries the canvas records
+of its `export.figure` entry, copied verbatim:
+
+| Key | Content |
+|---|---|
+| `canvas` | `preset` (the catalog name, or `null` for Custom, a user preset or an old snapshot), `page_width_mm`, `page_height_mm`: the journal page the panel was laid out on |
+| `panel` | `width_mm`, `height_mm` (`null` when fit), `height_mode` (`fit` or `fixed`), `computed_height_mm`: the exported size, equal to the file's page box |
+| `images` | per panel: `panel_id`, `image_id`, `native_px` (`[w, h]` of the crop, as oriented), `effective_ppi` at final size |
+| `warnings` | `{code, message}`, one per code: `low_ppi`, `too_wide`, `too_tall`, `content_overflow`, `font_out_of_range`, `line_too_thin`; the panels concerned are named in the message |
+
+`scale` is copied too when an entry has it (Pycrograph writes none). A key the
+entry does not have is left out, never `null`: multi-page exports and exports
+made before these records have none. The keys follow PysternBlot's
+[live-link protocol](https://github.com/TheBrickalista/PysternBlot/blob/main/docs/live-link-protocol.md),
+which defines them.
+
 The plugin reads files and nothing else. It writes nowhere (not in the workspace,
 not next to the raw images) and never needs the edit lock below. It does not
 import Qt, so Pyblication's command-line tools can load it.

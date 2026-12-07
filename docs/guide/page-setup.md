@@ -1,8 +1,15 @@
 # Page setup and journal presets
 
-*Figures › Page setup…* sets the paper of the current figure: a journal
-preset, the page size, orientation, number of pages, background, grid and
-snap. Applying it is one logged change to the figure.
+*Figures › Page setup…* sets the paper of the current figure in two parts:
+
+- **Page**: the journal preset (or a Custom page size). The page is a
+  reference: the editor draws it as a white sheet, and it is never exported.
+- **Panel**: the part that is exported, outlined on the sheet. Its width is
+  the full page, one of the publisher's other widths, or a width you type;
+  its height is **Fit** or **Fixed**.
+
+Then orientation, number of pages, background, grid and snap. Applying it is
+one logged change to the figure.
 
 ## Choosing a preset
 
@@ -10,7 +17,8 @@ Pick the **publisher**, then the **size**, for example *Nature Portfolio ›
 single column — 89 mm*. The publisher list's tooltip names the journals each
 publisher's presets apply to. **Custom** holds your own presets (made in
 *Preferences*) and *Custom page (free size)*: its width and maximum height
-are whatever page size you type.
+are whatever page size you type. The panel is set separately: changing a
+Custom page does not change the panel.
 
 Below the choice, the dialog shows what the preset says:
 
@@ -47,12 +55,41 @@ catalog (a new Pycrograph version) or your presets never changes an existing
 figure; the dialog says when the figure's copy differs from the catalog, and
 picking the size again applies the current values.
 
+## The panel on the canvas
+
+The rest of the sheet is shaded, and dashed lines mark the publisher's other
+widths (for *Nature double column*: 89, 120, 136 and 180 mm), each tagged
+with its width.
+
+- **Drag the panel's right edge** to change its width, in 0.5 mm steps; with a
+  fixed height, its bottom edge too. Releasing is one change, undone in one
+  step. The handles are hidden in read-only projects and on figures with
+  several pages (the sheet then isn't drawn either).
+- **Fit** (the default for new figures): the panel's bottom follows the
+  lowest panel or label, as drawn, so nothing is cut. The top and left never
+  move, and panels are never moved to make room. The height follows every
+  edit, and label text changed elsewhere (stains, tags, key-values, dataset
+  names); it is checked again before an export. (The calibration comes from
+  the file, and the plane axis of an image used in a figure can't be
+  changed, so neither moves a label.)
+  Fit needs one portrait page; an empty figure has the preset's maximum
+  height. Existing figures, and slides, keep a fixed height.
+- **Scale content to panel width** (*Size ▾*) scales every panel's position
+  and size by the largest factor at which everything drawn fits the panel.
+  Crops are unchanged; text and lines keep their size, so labels can end up
+  over a neighbouring panel: the status bar then says which (nothing is
+  moved). When a new panel size would cut content, Pycrograph offers this
+  scale, *Change the size only*, or *Cancel*.
+
+Exports are exactly the panel's size: a PDF's page box and an SVG's width and
+height match it to the micrometre.
+
 ## What the consistency check uses
 
 *Check consistency* (and the check before *Export…*) compares the figure
 with its preset:
 
-- **Page size**: the page is wider than the preset width or taller than its
+- **Page size**: the panel is wider than the preset width or taller than its
   maximum height (the height usually leaves room for the legend).
 - **Font size**: a label or scale-bar text is smaller than the journal's
   minimum or larger than its maximum, when the journal gives them. A

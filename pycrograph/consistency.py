@@ -23,8 +23,8 @@ Levels — one table, `RULES` below (rule → code, level):
 | source.modified     | source        | critical | source modified (SHA-256 differs)                        |
 | source.not_in_project | source      | critical | panel's image not in the project                         |
 | labels              | labels        | critical | label tokens that cannot be resolved (printed as "?")    |
-| off_page            | off_page      | critical | a panel, or the room its outside labels need, past the   |
-|                     |               |          | page edge: cut off in the export                         |
+| off_page            | off_page      | critical | a panel, or what is drawn outside it (labels, as drawn   |
+|                     |               |          | when measured), past the page edge: cut off in the export|
 | channels.lock       | channels      | critical | different stains (name / wavelength) on the same channel |
 |                     |               |          | index inside a lock group                                |
 | levels.lock         | levels        | critical | levels differ inside a lock group (not explained by bit- |
@@ -200,24 +200,25 @@ def _tz_text(key) -> str:
     return f"T{t + 1} " + (f"max Z{proj[0] + 1}–{proj[1] + 1}" if proj else f"Z{z + 1}")
 
 
-def _off_page(p: Panel, figure: Figure) -> str:
-    """Which side(s) of the page the panel or its outside labels cross."""
+def _off_page(p: Panel, figure: Figure, extents: Optional[dict] = None) -> str:
+    """Which side(s) of the page the panel or what is drawn outside it
+    crosses. `extents` (canvas.Extents, measured as drawn by Qt) are used
+    on all four sides when given; otherwise the estimate
+    (canvas.estimated_extents), whose bottom is skipped for a fit page (its
+    height follows the measured content)."""
+    from .canvas import estimated_extents
     w, h = figure.page.size_mm
-    band = lambda n, size: n * L.label_band_mm(size)          # noqa: E731
-    size = lambda lb: lb.font_size_pt or figure.page.preset.font_size_pt  # noqa: E731
-    need = {"top": 0.0, "bottom": 0.0, "left": 0.0, "right": 0.0}
-    for pos in ("top", "bottom"):
-        need[pos] = sum(band(1, size(lb)) for lb in p.labels if lb.position == pos)
-    for pos, side in (("left-vertical", "left"), ("right-vertical", "right")):
-        need[side] += sum(band(1, size(lb)) for lb in p.labels if lb.position == pos)
+    measured = extents is not None and p.id in extents
+    ext = extents[p.id] if measured else estimated_extents(figure)[p.id]
+    left, top, right, bottom = ext
     sides = []
-    if p.y_mm - need["top"] < -1e-6:
+    if top < -1e-6:
         sides.append("top" + (" labels" if p.y_mm >= 0 else ""))
-    if p.y_mm + p.height_mm + need["bottom"] > h + 1e-6:
+    if (measured or not figure.page.fits) and bottom > h + 1e-6:
         sides.append("bottom" + (" labels" if p.y_mm + p.height_mm <= h else ""))
-    if p.x_mm - need["left"] < -1e-6:
+    if left < -1e-6:
         sides.append("left" + (" labels" if p.x_mm >= 0 else ""))
-    if p.x_mm + p.width_mm + need["right"] > w + 1e-6:
+    if right > w + 1e-6:
         sides.append("right" + (" labels" if p.x_mm + p.width_mm <= w else ""))
     return ("past the page edge: " + ", ".join(sides)) if sides else ""
 
@@ -432,7 +433,10 @@ def insets_below_dpi(project: Project, figure: Figure) -> list[Panel]:
 
 def check_figure(project: Project, figure: Figure,
                  source_status: Optional[SourceStatus] = None,
-                 crop_plane: Optional[CropPlane] = None) -> list[Issue]:
+                 crop_plane: Optional[CropPlane] = None,
+                 extents: Optional[dict] = None) -> list[Issue]:
+    """`extents`: canvas.Extents measured as drawn (the canvas, an export
+    scene); off_page then checks all four sides on them."""
     images = project.images
     preset = figure.page.preset
     info = journal_info(preset.name)
@@ -509,7 +513,7 @@ def check_figure(project: Project, figure: Figure,
         font = _font_size(label, p, figure, info)
         if font is not None:
             issues.append(font)
-        off = _off_page(p, figure)
+        off = _off_page(p, figure, extents)
         if off:
             issues.append(_issue("off_page", f"{label}: {off} — cut off in the export", (p.id,)))
         if p.scale_bar.visible:

@@ -40,6 +40,15 @@ Interaction
   editor), never in an export.
 - Ctrl/Cmd + wheel zooms, middle-drag (or wheel) scrolls, double-click on
   empty space fits the pages.
+- Canvas (one page, editor only: `FigureScene.editor`): the journal page
+  (`PageSetup.page_mm`, a reference never exported) as a white sheet, the
+  page outside the panel lightly shaded, the panel's dashed outline, a
+  dashed guide at each other width of the preset's publisher, and drag
+  handles on the panel's right edge (and bottom edge when its height is
+  fixed; none in read-only), ui/panel_handle.py. None of these items takes
+  a mouse button, so panning and the rubber band work over the sheet.
+  export_scene and content_extent build with `editor=False`: they never
+  exist there.
 
 The canvas never writes the model. On mouse release it compares item
 geometry with the panels and hands the differences to `on_commit`
@@ -52,16 +61,18 @@ from __future__ import annotations
 from typing import Callable, Optional
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QGraphicsItem, QGraphicsLineItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView, QStyle,
-    QStyleOptionGraphicsItem, QWidget,
+    QGraphicsItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene,
+    QGraphicsSimpleTextItem, QGraphicsView, QStyle, QStyleOptionGraphicsItem, QWidget,
 )
 
+from ..canvas import publisher_of, publisher_widths
 from ..figures import MIN_PANEL_MM, Geometry, snap_value
 from ..layout import best_snap
 from ..models import Figure, Panel
-from .panel_overlays import KIND_KEY
+from .panel_handle import HEIGHT, WIDTH, PanelEdgeHandle
+from .panel_overlays import KIND_DECORATION, KIND_KEY
 
 PAGE_GAP_MM = 10.0
 HANDLE_PX = 9.0
@@ -72,6 +83,13 @@ GUIDE_PX = 6.0                                  # snap distance to a guide, scre
 CANVAS_BG = QColor("#9ca3af")
 NUDGE_MM = 0.1
 NUDGE_SHIFT_MM = 1.0
+SHEET_PEN = QColor("#6b7280")
+OUTSIDE_PANEL = QColor(17, 24, 39, 28)          # the page outside the panel
+CANVAS_GUIDE = QColor("#6b7280")
+PANEL_OUTLINE = QColor("#2563eb")
+Z_SHEET, Z_SHADE, Z_PAGE, Z_GUIDE = -12.0, -11.0, -10.0, -9.0
+Z_OUTLINE, Z_HANDLE = 1e5, 1e5 + 1
+CANVAS_ROLE_KEY = 4             # data key: "page_sheet", "panel_shade", "guide", ...
 
 # (pixmap or None, message shown when there is no pixmap,
 #  where the pixmap goes in panel-local mm: (x, y, w, h) or None = whole panel)
@@ -324,6 +342,12 @@ class FigureScene(QGraphicsScene):
         self.on_shape_moved = None
         self.page_items: list[QGraphicsRectItem] = []
         self.guides: tuple[Optional[QGraphicsLineItem], Optional[QGraphicsLineItem]] = (None, None)
+        # Canvas (editor only): page sheet, shade, outline, width guides, handles.
+        self.editor = True                        # False: export / measuring scene
+        self.read_only = False                    # no handles
+        self.on_panel_resize: Optional[Callable[[str, float], None]] = None   # (axis, mm)
+        self.canvas_items: list[QGraphicsItem] = []
+        self.handles: list[PanelEdgeHandle] = []
 
     def panel_items(self) -> list[PanelItem]:
         return [it for it in self.items() if isinstance(it, PanelItem)]
@@ -339,19 +363,12 @@ class FigureScene(QGraphicsScene):
         self.blockSignals(True)
         self.clear()
         self.page_items = []
+        self.canvas_items = []
+        self.handles = []
         self.guides = (None, None)
         self.figure = figure
         if figure is not None:
-            w, h = figure.page.size_mm
-            bg = QColor(figure.page.background)
-            for i in range(figure.page.n_pages):
-                page = QGraphicsRectItem(0, page_offset_mm(figure, i), w, h)
-                page.setBrush(QBrush(bg))
-                page.setPen(QPen(QColor("#6b7280"), 0))
-                page.setZValue(-10)
-                page.setData(0, f"page:{i}")
-                self.addItem(page)
-                self.page_items.append(page)
+            self._build_pages()
             for z, panel in enumerate(figure.panels):
                 item = PanelItem(panel, figure, provider(panel) if provider else (None, "", None))
                 item.setZValue(z)
@@ -361,10 +378,116 @@ class FigureScene(QGraphicsScene):
                     item.setSelected(True)
             self.add_guides()
             self.set_decorations(self.decorations)
-            margin = PAGE_GAP_MM
-            total_h = page_offset_mm(figure, figure.page.n_pages - 1) + h
-            self.setSceneRect(-margin, -margin, w + 2 * margin, total_h + 2 * margin)
         self.blockSignals(False)
+
+    # ---- pages and canvas --------------------------------------------------
+    def _build_pages(self) -> None:
+        figure = self.figure
+        w, h = figure.page.size_mm
+        bg = QColor(figure.page.background)
+        for i in range(figure.page.n_pages):
+            page = QGraphicsRectItem(0, page_offset_mm(figure, i), w, h)
+            page.setBrush(QBrush(bg))
+            page.setPen(QPen(QColor("#6b7280"), 0) if self.decorations else QPen(Qt.NoPen))
+            page.setZValue(Z_PAGE)
+            page.setData(0, f"page:{i}")
+            page.setAcceptedMouseButtons(Qt.NoButton)
+            self.addItem(page)
+            self.page_items.append(page)
+        if self.editor and figure.page.n_pages == 1:
+            self._build_canvas()
+        self._set_scene_rect()
+
+    def _set_scene_rect(self) -> None:
+        figure = self.figure
+        w, h = figure.page.size_mm
+        total = QRectF(0, 0, w, page_offset_mm(figure, figure.page.n_pages - 1) + h)
+        if self.canvas_items:
+            total = total.united(QRectF(0, 0, *figure.page.page_mm))
+        margin = PAGE_GAP_MM
+        self.setSceneRect(total.adjusted(-margin, -margin, margin, margin))
+
+    def _canvas_item(self, item: QGraphicsItem, role: str, z: float) -> QGraphicsItem:
+        item.setData(KIND_KEY, KIND_DECORATION)
+        item.setData(CANVAS_ROLE_KEY, role)
+        item.setZValue(z)
+        if not isinstance(item, PanelEdgeHandle):
+            item.setAcceptedMouseButtons(Qt.NoButton)
+            item.setAcceptHoverEvents(False)
+        self.addItem(item)
+        self.canvas_items.append(item)
+        return item
+
+    def _build_canvas(self) -> None:
+        """The page as a sheet, the page outside the panel shaded, the
+        panel's outline, guides at the publisher's other widths and the drag
+        handles (editor only, one page)."""
+        page = self.figure.page
+        pw, ph = page.page_mm
+        w, h = page.size_mm
+        sheet_rect, panel_rect = QRectF(0, 0, pw, ph), QRectF(0, 0, w, h)
+        pen = QPen(SHEET_PEN, 0)
+        sheet = QGraphicsRectItem(sheet_rect)
+        sheet.setPen(pen)
+        sheet.setBrush(QBrush(Qt.white))
+        self._canvas_item(sheet, "page_sheet", Z_SHEET)
+        outside = QPainterPath()
+        outside.addRect(sheet_rect)
+        inner = QPainterPath()
+        inner.addRect(panel_rect)
+        shade = QGraphicsPathItem(outside.subtracted(inner))
+        shade.setPen(QPen(Qt.NoPen))
+        shade.setBrush(QBrush(OUTSIDE_PANEL))
+        self._canvas_item(shade, "panel_shade", Z_SHADE)
+        guide_pen = QPen(CANVAS_GUIDE, 1, Qt.DashLine)
+        guide_pen.setCosmetic(True)
+        for width_mm, names in publisher_widths(publisher_of(page.preset)):
+            if abs(width_mm - pw) < 1e-6 or width_mm > pw:
+                continue
+            line = QGraphicsLineItem(width_mm, 0.0, width_mm, ph)
+            line.setPen(guide_pen)
+            self._canvas_item(line, "guide", Z_GUIDE)
+            label = QGraphicsSimpleTextItem(f"{width_mm:g} mm")
+            label.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
+            label.setBrush(QBrush(CANVAS_GUIDE))
+            font = label.font()
+            font.setPixelSize(10)
+            label.setFont(font)
+            label.setToolTip(" / ".join(names))
+            label.setPos(width_mm, 0.0)
+            label.setTransform(label.transform().fromTranslate(3, 2))
+            self._canvas_item(label, "guide_label", Z_GUIDE)
+        outline_pen = QPen(PANEL_OUTLINE, 1, Qt.DashLine)
+        outline_pen.setCosmetic(True)
+        outline = QGraphicsRectItem(panel_rect)
+        outline.setPen(outline_pen)
+        outline.setBrush(Qt.NoBrush)
+        self._canvas_item(outline, "panel_outline", Z_OUTLINE)
+        if self.read_only or self.on_panel_resize is None:
+            return
+        self.handles = [PanelEdgeHandle(WIDTH, outline, size_mm=w, fit_height=page.fits,
+                                        on_commit=self._panel_resized)]
+        if not page.fits:
+            self.handles.append(PanelEdgeHandle(HEIGHT, outline, size_mm=h, fit_height=False,
+                                                on_commit=self._panel_resized))
+        for handle in self.handles:
+            self._canvas_item(handle, "panel_handle", Z_HANDLE)
+
+    def _panel_resized(self, axis: str, value_mm: float) -> None:
+        if self.on_panel_resize is not None:
+            self.on_panel_resize(axis, value_mm)
+
+    def update_page(self) -> None:
+        """Re-lay the pages and canvas items after a page change (a fit height,
+        a handle drag) without re-creating the panels."""
+        if self.figure is None:
+            return
+        for it in self.page_items + self.canvas_items:
+            if it.scene() is self:
+                self.removeItem(it)
+        self.page_items, self.canvas_items, self.handles = [], [], []
+        self._build_pages()
+        self.set_decorations(self.decorations)
 
     def set_decorations(self, on: bool) -> None:
         """Editor decorations (outlines, selection, handles, guides, page
@@ -372,6 +495,8 @@ class FigureScene(QGraphicsScene):
         self.decorations = bool(on)
         for page in self.page_items:
             page.setPen(QPen(QColor("#6b7280"), 0) if on else QPen(Qt.NoPen))
+        for item in self.canvas_items:
+            item.setVisible(self.decorations)
         if not on:
             self.show_guides(None, None, 0)
         self.update()
@@ -502,6 +627,7 @@ class FigureCanvas(QGraphicsView):
         for panel in fig.panels:
             if panel.id in wanted:
                 items[panel.id].sync(panel, provider(panel))
+        self._scene.update_page()                  # a fit height follows the content
         return True
 
     def selected_ids(self) -> list[str]:

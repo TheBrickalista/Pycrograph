@@ -24,6 +24,8 @@ Version history
 3 -> 4  ``InsetStyle.show_number`` (True: numbers were always drawn).
 4 -> 5  ``ImageRef.plane_axis_override`` (None: keep the mapping recorded at
         import; existing images are never re-interpreted).
+5 -> 6  ``PageSetup.height_mode`` ("fixed": existing figures keep their size
+        and layout; only new figures start with a height that fits).
 """
 
 from __future__ import annotations
@@ -80,11 +82,21 @@ def _v4_to_v5(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _v5_to_v6(data: dict[str, Any]) -> dict[str, Any]:
+    """PageSetup.height_mode (every existing figure keeps its fixed size)."""
+    for fig in data.get("figures") or []:
+        page = fig.get("page")
+        if isinstance(page, dict):
+            page.setdefault("height_mode", "fixed")
+    return data
+
+
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     1: _v1_to_v2,
     2: _v2_to_v3,
     3: _v3_to_v4,
     4: _v4_to_v5,
+    5: _v5_to_v6,
 }
 
 

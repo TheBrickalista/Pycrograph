@@ -176,6 +176,7 @@ class MainWindow(QMainWindow):
         self.figures_tab.library_state = lambda: (dict(self.library._thumbs), dict(self._status))
         self.figures_tab.import_handler = lambda dataset_id: self.import_images(dataset_id or None)
         self.figures_tab.is_read_only = lambda: self._is_read_only()
+        self.figures_tab.edit_lock_lost = self.edit_lock_lost
         self.tabs.addTab(self.figures_tab, "Figures")
 
         self.preferences_tab = PreferencesTab(self.prefs, save=self.save_prefs)
@@ -549,17 +550,33 @@ class MainWindow(QMainWindow):
         if self._is_read_only():
             self._notify_change_not_saved()
             return False
+        if self.edit_lock_lost(action="save"):
+            return False
+        return True
+
+    def edit_lock_lost(self, action: str = "save", quiet: bool = False) -> bool:
+        """True when another window took this project's edit lock over: this
+        window then turns read-only and (unless quiet) says so once. Checked
+        before every save, and before an export starts and again right
+        before its files are replaced, so no file is written that the log
+        could not record."""
+        if self.project is None:
+            return False
         pid = self.project.project.id
-        if pid in self.ws.held_locks and not self.ws.still_holds_lock(pid):
-            self.ws.held_locks.pop(pid, None)
-            self._read_only_holder = self.ws.locked_by_other(pid)
-            self._set_read_only(pid, True)
-            self._read_only_notice_shown = True                # this message says it
+        if pid not in self.ws.held_locks or self.ws.still_holds_lock(pid):
+            return False
+        self.ws.held_locks.pop(pid, None)
+        self._read_only_holder = self.ws.locked_by_other(pid)
+        self._set_read_only(pid, True)
+        self._read_only_notice_shown = True                # this message says it
+        self._update_enabled()
+        if not quiet:
+            what = ("your last change was not saved" if action == "save"
+                    else "nothing was exported")
             QMessageBox.warning(
                 self, "Project opened elsewhere",
-                "Another Pycrograph took over editing this project; your last change was "
-                "not saved.\n\nThis window is now read-only. Reopen the project to edit it again.")
-            return False
+                f"Another Pycrograph took over editing this project; {what}.\n\n"
+                "This window is now read-only. Reopen the project to edit it again.")
         return True
 
     def archive_project(self) -> None:
@@ -616,15 +633,18 @@ class MainWindow(QMainWindow):
         if not p.images:
             self._show_placeholder("Import images (Import Images…) into a dataset.")
 
-    def save(self) -> None:
+    def save(self) -> bool:
         """The single save gate (every gesture, import, export…): skipped in
-        read-only mode, or when the edit lock was lost (see _may_write)."""
+        read-only mode, or when the edit lock was lost (see _may_write).
+        Returns whether the project was saved."""
         if self.project is None or not self._may_write():
-            return
+            return False
         try:
             self.ws.save_project(self.project)
         except (ProjectReadOnlyError, ProjectFormatError) as exc:
             QMessageBox.warning(self, "Project not saved", str(exc))
+            return False
+        return True
 
     def save_prefs(self) -> None:
         save_preferences(self.ws.root, self.prefs)
@@ -661,6 +681,8 @@ class MainWindow(QMainWindow):
         from ..archive import ArchiveCancelled, ArchiveError, export_archive
         if self.project is None or self._refuse_if_read_only("export an archive of it"):
             return None
+        if self.edit_lock_lost(action="export"):
+            return None
         self.flush_pending()
         self.figures_tab.flush()
         progress, cancelled, dlg = self._progress("Export archive", f"Writing {Path(path).name}…")
@@ -675,7 +697,11 @@ class MainWindow(QMainWindow):
             return None
         finally:
             dlg.close()
-        self.save()
+        if not self.save():
+            QMessageBox.warning(self, "Archive not recorded",
+                                f"{result.path.name} was written, but the project could not be "
+                                "saved, so the archive is not recorded in its log.")
+            return result
         self.statusBar().showMessage(
             f"Archive written ({result.level}, {result.n_members} members): {result.path.name}"
             + (f" — {'; '.join(result.warnings)}" if result.warnings else ""), 8000)
@@ -946,10 +972,12 @@ class MainWindow(QMainWindow):
                 rename_dataset(p, ident, name)
                 self.save()
                 self.library.refresh()
+                self._refit_dataset(ident, "re-fitted: dataset renamed")
         elif action == "hide_dataset":
             set_dataset_hidden(p, ident, True)
             self.save()
             self.library.refresh()
+            self._refit_dataset(ident, "re-fitted: dataset hidden")
         elif action == "relink":
             self.relink(ident)
         elif action == "verify":
@@ -970,11 +998,19 @@ class MainWindow(QMainWindow):
                 add_image_to_dataset(p, ident, ds.id)
                 self.save()
                 self.library.refresh()
+                self.figures_tab.refit_figures([ident], "re-fitted: image added to a dataset")
         elif action == "remove_from_dataset":
             image_id, ds_id = ident.split("|", 1)
             remove_image_from_dataset(p, image_id, ds_id)
             self.save()
             self.library.refresh()
+            self.figures_tab.refit_figures([image_id], "re-fitted: image removed from a dataset")
+
+    def _refit_dataset(self, dataset_id: str, note: str) -> None:
+        """[dataset] label tokens name the datasets holding an image."""
+        ds = self.project.dataset(dataset_id) if self.project is not None else None
+        if ds is not None:
+            self.figures_tab.refit_figures(list(ds.image_ids), note)
 
     def relink(self, image_id: str) -> None:
         if self._refuse_if_read_only("relink its images"):
@@ -1047,6 +1083,8 @@ class MainWindow(QMainWindow):
         self.flush_pending()
         set_image_annotation(self.project, image_id, field, value)
         self.save()
+        if field in ("tags", "key_values", "channel_stains"):          # label tokens
+            self.figures_tab.refit_figures([image_id], f"re-fitted: image {field} changed")
 
     def _on_stain(self, index: int, text: str) -> None:
         if self.ref is None:
@@ -1182,6 +1220,7 @@ class MainWindow(QMainWindow):
             return
         self.save()
         self.renderer.invalidate(ref.id)
+        self.figures_tab.refit_figures([ref.id], "re-fitted: plane axis changed")
         self.library.refresh_metadata()
         s = ref.metadata.shape
         self.statusBar().showMessage(

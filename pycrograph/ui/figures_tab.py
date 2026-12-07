@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QSplitter, QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .. import canvas as CV
 from .. import figures as F
 from .. import insets as I
 from .. import layout as L
@@ -49,6 +50,7 @@ from .figure_canvas import FigureCanvas, PanelItem, PanelVisual
 from .insets_inspector import InsetsInspector
 from .labels_inspector import LabelsInspector
 from .checks_panel import ChecksPanel, counts_text
+from . import content_extent
 from .page_setup import PageSetupDialog
 from .panel_inspector import PreviewInspector
 from .scene_builder import overlay_builder, panel_visual
@@ -328,6 +330,8 @@ class FiguresTab(QWidget):
             ("same_width", "Same width", lambda: self.same_size("width")),
             ("same_height", "Same height", lambda: self.same_size("height")),
             ("same_both", "Same width && height", lambda: self.same_size("both")),
+            (None, "", None),
+            ("scale_content", "Scale content to panel width", self.scale_content_to_panel),
         ])
         for key, text, slot, tip in (
                 ("align_magnification", "Align magnification", self.align_magnification,
@@ -376,7 +380,12 @@ class FiguresTab(QWidget):
                 "align_magnification": 2, "split_channels": 1, "montage": 1,
                 "condition_grid": 1, "condition_grid_own": 1}
         for key, a in getattr(self, "layout_actions", {}).items():
-            a.setEnabled(fig is not None and (key == "page_setup" or n >= need.get(key, 1)))
+            if key == "page_setup":
+                a.setEnabled(fig is not None)
+            elif key == "scale_content":
+                a.setEnabled(bool(fig is not None and fig.panels and fig.page.n_pages == 1))
+            else:
+                a.setEnabled(fig is not None and n >= need.get(key, 1))
 
     # ================================================== Send to Pyblication
     def set_send_target(self, project_id: str, figure_id: str, path) -> None:
@@ -466,11 +475,19 @@ class FiguresTab(QWidget):
         fig = self.current_figure()
         if fig is None:
             return None
+        return self.editor_for(fig)
+
+    def editor_for(self, fig: Figure) -> FigureEditor:
         ed = self._editors.get(fig.id)
         if ed is None:
-            ed = FigureEditor(self.project, fig, self._save)
+            ed = FigureEditor(self.project, fig, self._save, measure=self.measure)
             self._editors[fig.id] = ed
         return ed
+
+    def measure(self, fig: Figure) -> CV.Extents:
+        """What `fig` draws, measured with Qt as the canvas and the export lay
+        it out (fit height, scaling, off-page check)."""
+        return content_extent.measure(self.project, fig) if self.project is not None else {}
 
     def ref(self, panel: Panel) -> Optional[ImageRef]:
         return self.project.images.get(panel.image_id) if self.project else None
@@ -613,6 +630,9 @@ class FiguresTab(QWidget):
     # Set by the main window: True while the project is open read-only
     # (another window holds its edit lock); exports are then refused.
     is_read_only: Callable[[], bool] = staticmethod(lambda: False)
+    # True (after saying so, and switching to read-only) when another window
+    # took this project's edit lock over (MainWindow.edit_lock_lost).
+    edit_lock_lost: Callable[..., bool] = staticmethod(lambda **_k: False)
 
     def make_add_images_dialog(self):
         from .add_images_dialog import AddImagesDialog
@@ -710,7 +730,7 @@ class FiguresTab(QWidget):
         if ed.last_region:
             self.status_message.emit(f"{label}: {self.linked_note(ed.last_region)}")
         if added:
-            _w, h = ed.figure.page.size_mm
+            _w, h = ed.figure.page.layout_mm
             bottom = max(p.y_mm + p.height_mm for p in ed.figure.panels if p.id in added)
             if bottom > h:
                 self.status_message.emit(f"{label}: {plural(len(added), 'panel')} added; {'it extends' if len(added) == 1 else 'they extend'} "
@@ -763,19 +783,129 @@ class FiguresTab(QWidget):
         if dlg.exec() == QDialog.Accepted:
             self.set_page(dlg.result_page())
 
-    def set_page(self, page) -> bool:
+    def set_page(self, page, label: str = "Page setup", note: Optional[str] = None,
+                 ask_scale: Optional[Callable[[Optional[float]], Optional[bool]]] = None) -> bool:
+        """Apply a new page setup as one gesture. When the panel's size
+        changes and would cut what is drawn, `ask_scale(k)` (default: a
+        question) decides: True = also scale the content by k (largest
+        factor that fits, None if none does), False = the size only, None =
+        cancel. Size and scaling are then one gesture, one undo step."""
         ed = self.current_editor()
         if ed is None:
             return False
         self.flush()
+        fig = ed.figure
+        k = None
+        old_size, new_size = fig.page.size_mm, page.size_mm
+        resized = (abs(old_size[0] - new_size[0]) > 1e-9
+                   or (not page.fits and abs(old_size[1] - new_size[1]) > 1e-9)
+                   or page.fits != fig.page.fits)
+        if resized and fig.panels and page.n_pages == 1 and \
+                CV.cuts_content(fig, self.measure(fig), new_size[0],
+                                None if page.fits else new_size[1]):
+            k = CV.fit_scale(fig, self.measure, new_size[0], None if page.fits else new_size[1])
+            choice = (ask_scale or self._ask_scale)(k)
+            if choice is None:
+                self.status_message.emit(f"{label}: cancelled")
+                self.refresh()
+                return False
+            if not choice:
+                k = None
         self._before_gesture()
         try:
-            ed.set_page(page)
+            ed.set_page(page, scale=k, label=label, note=note)
         except ValueError as exc:
             QMessageBox.warning(self, "Page setup", str(exc))
             return False
         self.refresh()
+        if k is not None:
+            self._report_scaled(k)
         return True
+
+    def _ask_scale(self, k: Optional[float]) -> Optional[bool]:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Panel size")
+        text = "At this size, part of the figure would be cut off in exports."
+        scale = None
+        if k is not None:
+            text += (f"\n\nScale the content to fit? Panel positions and sizes ×{k:.3g} "
+                     "(crops unchanged; text and lines keep their size).")
+            scale = box.addButton("Scale the content to fit", QMessageBox.AcceptRole)
+        else:
+            text += "\n\nNo scale makes the content fit (labels alone need more room)."
+        box.addButton("Change the size only", QMessageBox.DestructiveRole)
+        cancel = box.addButton(QMessageBox.Cancel)
+        box.setText(text)
+        box.setDefaultButton(scale or cancel)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is cancel:
+            return None
+        return clicked is scale and scale is not None
+
+    def _on_panel_resize(self, axis: str, value_mm: float) -> None:
+        """A finished handle drag: applied after the mouse event returns (the
+        refresh replaces the scene holding the handle)."""
+        QTimer.singleShot(0, lambda: self.resize_panel(axis, value_mm))
+
+    def resize_panel(self, axis: str, value_mm: float,
+                     ask_scale: Optional[Callable[[Optional[float]], Optional[bool]]] = None) -> bool:
+        fig = self.current_figure()
+        if fig is None or self.is_read_only():
+            return False
+        page = CV.with_panel_size(fig.page, **({"width_mm": value_mm} if axis == "width"
+                                                else {"height_mm": value_mm}))
+        return self.set_page(page, label=f"Resize panel {axis}",
+                             note=f"Panel {axis} dragged to {value_mm:g} mm.", ask_scale=ask_scale)
+
+    def scale_content_to_panel(self) -> Optional[float]:
+        """Scale every panel by the largest factor at which what is drawn fits
+        the panel's width (and its height when fixed): one gesture."""
+        ed = self.current_editor()
+        if ed is None or not ed.figure.panels:
+            return None
+        self.flush()
+        fig = ed.figure
+        w, h = fig.page.size_mm
+        k = CV.fit_scale(fig, self.measure, w, None if fig.page.fits else h)
+        if k is None:
+            self.status_message.emit("Scale content: no scale makes the content fit the panel "
+                                     "(labels alone need more room)")
+            return None
+        self._before_gesture()
+        if ed.scale_content(k):
+            self.refresh()
+            self._report_scaled(k)
+        return k
+
+    def _report_scaled(self, k: float) -> None:
+        fig = self.current_figure()
+        msg = f"Content scaled ×{k:.3g}"
+        overlaps = content_extent.label_overlaps(self.project, fig) if fig is not None else []
+        if overlaps:
+            names = {p.id: f"panel {i}" for i, p in enumerate(fig.panels, start=1)}
+            pairs = ", ".join(f"{names.get(a, a)} over {names.get(b, b)}" for a, b in overlaps[:6])
+            msg += f"; labels now overlap other panels: {pairs} (nothing was moved)"
+        self.status_message.emit(msg)
+
+    def refit_figures(self, image_ids: Optional[Iterable[str]], note: str) -> int:
+        """After a change made in this window that moves label text (stains,
+        tags, key-values, dataset names; plane axis, defensively), re-fit the fit figures
+        that use those images (None: all). Logged, not an undo step."""
+        if self.project is None or self.is_read_only():
+            return 0
+        ids = set(image_ids) if image_ids is not None else None
+        n = 0
+        for fig in self.project.figures:
+            if not fig.page.fits or (ids is not None and not any(p.image_id in ids
+                                                                 for p in fig.panels)):
+                continue
+            if self.editor_for(fig).refit(note):
+                n += 1
+        if n and self.current_figure() is not None:
+            self.refresh()
+        return n
 
     # ---- auto-layouts ------------------------------------------------------
     def _origin(self, figure: Figure, page: int) -> tuple[float, float]:
@@ -1328,9 +1458,10 @@ class FiguresTab(QWidget):
 
     # ========================================================= check / export
     # ========================================================== checks
-    def _save_and_check(self) -> None:
-        self._save_project()
+    def _save_and_check(self) -> bool:
+        saved = self._save_project()
         self.schedule_check()
+        return saved is not False                 # a save callable returning None: saved
 
     def schedule_check(self) -> None:
         """Live mode: re-check LIVE_CHECK_MS after the last committed gesture."""
@@ -1396,16 +1527,19 @@ class FiguresTab(QWidget):
                     confirm: Optional[Callable[[list[C.Issue]], bool]] = None, *,
                     send: bool = False) -> Optional["X.ExportResult"]:
         """export_figure, and Send to Pyblication (send=True): the target is
-        first checked (only a previous export of this project is replaced),
-        the files are staged and moved into place together, and the target
-        is checked again right before."""
+        first checked (only a previous export of this project is replaced).
+        Every export is staged and moved into place together; right before,
+        the edit lock (and for Send the target) is checked again. A fit
+        height is re-fitted first, so the check and the records see the
+        final size."""
         fig = self.current_figure()
         if fig is None or self.workspace is None or self._refuse_export_read_only():
             return None
         refused_title = "Not sent to Pyblication" if send else "Export refused"
-        before_replace = None
+        if self.edit_lock_lost(action="export"):
+            return None
+        path = Path(path)
         if send:
-            path = Path(path)
             try:
                 self._check_previous_export(
                     path, "{path} exists and wasn't exported from this project; not overwritten.")
@@ -1416,9 +1550,14 @@ class FiguresTab(QWidget):
                 QMessageBox.critical(self, "Send error", f"Could not read {path}:\n{exc}")
                 return None
 
-            def recheck() -> None:
+        def recheck() -> None:
+            if self.edit_lock_lost(action="export", quiet=True):
+                raise X.ExportRefused("Another Pycrograph took over editing this project while "
+                                      "exporting; nothing was written.")
+            if send:
                 self._check_previous_export(path, "{path} changed while sending; not overwritten.")
-            before_replace = recheck
+        self._before_gesture()
+        self.editor_for(fig).refit("re-fitted before export")
         issues = self.check_consistency()
         if issues:
             if confirm is None:
@@ -1434,27 +1573,31 @@ class FiguresTab(QWidget):
         try:
             result = X.export_figure(self.workspace, self.project, fig, self.renderer, path, settings,
                                      overridden=[i.to_dict() for i in issues] or None,
-                                     **({"staged": True, "before_replace": before_replace}
-                                        if send else {}))
+                                     before_replace=recheck)
         except X.ExportRefused as exc:
             QMessageBox.warning(self, refused_title, str(exc))
             self.status_message.emit(f"{refused_title}: {exc}")
             return None
-        except OSError as exc:
-            if not send:
-                raise
-            QMessageBox.critical(self, "Send error", f"Could not write {path}:\n{exc}")
+        except (OSError, X.PdfPageBoxError) as exc:
+            QMessageBox.critical(self, "Send error" if send else "Export error",
+                                 f"Could not write {path}:\n{exc}")
             return None
-        self._save()
+        if not self._save():
+            QMessageBox.warning(self, "Export not recorded",
+                                f"{path.name} was written, but the project could not be saved, so "
+                                "the export is not recorded in its log.")
+            self.status_message.emit(f"{path.name} written but not recorded (project not saved)")
+            return result
         if send:
-            self.status_message.emit(f"Sent to Pyblication: {Path(path).name}"
+            self.status_message.emit(f"Sent to Pyblication: {path.name}"
                                      + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
-            if result.sync_warning:
-                QMessageBox.warning(self, "Send to Pyblication", result.sync_warning)
         else:
             self.status_message.emit(
                 f"Exported {plural(len(result.files), 'file')} + {result.sidecar.name}"
                 + (f" — {'; '.join(result.warnings)}" if result.warnings else ""))
+        if result.sync_warning:
+            QMessageBox.warning(self, "Send to Pyblication" if send else "Export",
+                                result.sync_warning)
         return result
 
     def _refuse_export_read_only(self) -> bool:
@@ -1490,13 +1633,19 @@ class FiguresTab(QWidget):
         if fig is None or self.workspace is None or self._refuse_export_read_only():
             return None
         ids = panel_ids or [p.id for p in self.selected_panels()] or [p.id for p in fig.panels]
+        if self.edit_lock_lost(action="export"):
+            return None
         self._before_gesture()
         try:
             result = X.export_sources(self.workspace, self.project, fig, self.renderer, ids, directory)
         except X.ExportRefused as exc:
             QMessageBox.warning(self, "Export refused", str(exc))
             return None
-        self._save()
+        if not self._save():
+            QMessageBox.warning(self, "Export not recorded",
+                                f"{result.sidecar.name} and the source files were written, but the "
+                                "project could not be saved, so the export is not recorded in its log.")
+            return result
         self.status_message.emit(f"Source data: {plural(len(result.files), 'OME-TIFF file')} + "
                                  f"{result.sidecar.name}")
         return result
@@ -1679,11 +1828,12 @@ class FiguresTab(QWidget):
         fig = self.current_figure()
         if selected is None:
             selected = set(self.canvas.selected_ids())
+        scene = self.canvas.figure_scene
+        scene.read_only = self.is_read_only()
+        scene.on_panel_resize = self._on_panel_resize
         self.canvas.set_figure(fig, self._visual, selected)
         if fig is not None:
-            w, h = fig.page.size_mm
-            pages = f" × {fig.page.n_pages} pages" if fig.page.n_pages > 1 else ""
-            self.page_label.setText(f"{fig.page.preset.name} · {w:g} × {h:g} mm{pages}")
+            self.page_label.setText(self._page_text(fig))
         else:
             self.page_label.setText("")
         self.inspector.set_panels(self.selected_panels())
@@ -1693,6 +1843,16 @@ class FiguresTab(QWidget):
         self._update_info()
         self._update_enabled()
         self.schedule_check()
+
+    @staticmethod
+    def _page_text(fig: Figure) -> str:
+        """"Nature double column · panel 89 × 40.3 mm (fit)" (status of the page)."""
+        w, h = fig.page.size_mm
+        if fig.page.n_pages > 1:
+            return f"{fig.page.preset.name} · {w:g} × {h:g} mm × {fig.page.n_pages} pages"
+        pw, ph = fig.page.page_mm
+        mode = " (fit)" if fig.page.fits else ""
+        return f"{fig.page.preset.name} {pw:g} × {ph:g} mm · panel {w:g} × {h:.4g} mm{mode}"
 
     def _on_selection_changed(self, ids: list) -> None:
         self.flush()                      # a gesture never spans two selections
@@ -1705,6 +1865,7 @@ class FiguresTab(QWidget):
 
     def _update_info(self) -> None:
         fig = self.current_figure()
+        self.page_label.setText(self._page_text(fig) if fig is not None else "")
         if self.project is None:
             self.info.setHtml("<i>No project open.</i>")
             return
