@@ -226,7 +226,7 @@ def test_sidecar_contents_and_log(env, workspace):
     assert i["inset"]["rectangle_on_parent_mm"]["width"] > 0
     assert side["consistency_warnings_overridden"][0]["code"] == "tz"
     assert side["consistency_warnings_overridden"][0]["level"] == "major"
-    assert side["report_version"] == 2                          # level instead of severity
+    assert side["report_version"] == 3                          # 2: level; 3: canvas records
     [e] = p.operation_log[n:]
     assert e.operation == "export.figure" and e.target_id == fig.id
     assert e.new_value["files"][0]["sha256"] == sha256_file(res.files[0])

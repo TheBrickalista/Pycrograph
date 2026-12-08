@@ -81,10 +81,11 @@ def test_two_level_choice(dialog):
 def test_custom_page(dialog):
     dlg = dialog(Preferences().new_page())
     dlg.picker.choose(CUSTOM, CUSTOM_KEY)
-    dlg.width_spin.setValue(150.0)
-    dlg.height_spin.setValue(120.0)
+    dlg.page_width_spin.setValue(150.0)
+    dlg.page_height_spin.setValue(120.0)
     out = dlg.result_page()
     assert (out.preset.name, out.preset.width_mm, out.preset.max_height_mm) == ("Custom", 150.0, 120.0)
+    assert out.size_mm[0] == 150.0                            # "Full page width" follows the page
     assert out.preset.font_size_pt == 7.0                     # kept from the previous preset
     assert "User preset" in dlg.info.text() and "150 mm wide" in dlg.info.text()
     again = dialog(out)                                       # reopened: Custom selected
@@ -157,13 +158,61 @@ def test_slide_preset_opens_wide_and_orientation_turns_it(dialog):
     assert reopened.result_page() == out
 
 
-def test_custom_page_in_landscape_uses_the_laid_out_size(dialog):
+def test_custom_page_no_longer_ties_the_panel(dialog):
     dlg = dialog(Preferences().new_page())
     dlg.picker.choose(CUSTOM, CUSTOM_KEY)
-    dlg.width_spin.setValue(100.0)
-    dlg.height_spin.setValue(250.0)
-    dlg.orientation.setCurrentText("landscape")
+    dlg.page_width_spin.setValue(250.0)
+    dlg.page_height_spin.setValue(100.0)
+    dlg.width_combo.setCurrentIndex(dlg.width_combo.findData("__typed__"))
+    dlg.width_spin.setValue(120.0)
+    dlg.fixed_radio.setChecked(True)
+    dlg.height_spin.setValue(80.0)
     out = dlg.result_page()
-    assert out.size_mm == (250.0, 100.0)
-    assert (out.preset.width_mm, out.preset.max_height_mm) == (250.0, 100.0)
+    assert (out.preset.width_mm, out.preset.max_height_mm) == (250.0, 100.0)    # the page
+    assert out.size_mm == (120.0, 80.0) and out.height_mode == "fixed"          # the panel
     assert "250 mm wide" in dlg.info.text()
+    dlg.orientation.setCurrentText("landscape")               # turns the panel only
+    out = dlg.result_page()
+    assert out.size_mm == (80.0, 120.0) and out.page_mm == (250.0, 100.0)
+
+
+# ------------------------------------------------------------------ unchanged round trips
+def _custom(w, h, **kw) -> PageSetup:
+    """A Custom page as a project stores it (fonts from the previous preset)."""
+    preset = PagePreset(name="Custom", width_mm=w, max_height_mm=h, font_size_pt=7.0,
+                        min_line_pt=0.25)
+    return PageSetup(preset=preset, **kw)
+
+
+@pytest.mark.parametrize("page", [
+    # migrated from format 5: page = panel, fixed (values that a 1-decimal
+    # spin box would round)
+    _custom(152.425, 101.6, width_mm=152.425, height_mm=101.6, height_mode="fixed"),
+    # a Custom page with a different, fixed panel
+    _custom(250.0, 100.0, width_mm=120.125, height_mm=80.375, height_mode="fixed"),
+    # ... a fit panel narrower than the page (its stored height is the fit)
+    _custom(250.0, 100.0, width_mm=133.333, height_mm=47.219, height_mode="fit"),
+    # ... the panel turned
+    _custom(250.0, 100.0, width_mm=120.0, height_mm=80.0, height_mode="fixed",
+            orientation="landscape"),
+    # a non-Custom figure migrated with a typed panel width
+    PageSetup(width_mm=101.27, height_mm=88.888, height_mode="fixed"),
+], ids=["migrated-custom", "custom-fixed-panel", "custom-fit-panel", "custom-turned",
+        "nature-typed-width"])
+def test_reopened_and_accepted_unchanged_is_the_same_page(dialog, page):
+    dlg = dialog(page)
+    out = dlg.result_page()
+    assert out == page
+    assert dialog(out).result_page() == page                  # and again
+
+
+def test_custom_page_with_a_different_panel_shows_both(dialog):
+    page = _custom(250.0, 100.0, width_mm=120.125, height_mm=80.375, height_mode="fixed")
+    dlg = dialog(page)
+    assert dlg.picker.current_key() == CUSTOM_KEY
+    assert (dlg.page_width_spin.value(), dlg.page_height_spin.value()) == (250.0, 100.0)
+    assert dlg.page_width_spin.isEnabled() and dlg.page_height_spin.isEnabled()
+    assert dlg.fixed_radio.isChecked() and dlg.panel_mm() == pytest.approx((120.125, 80.375))
+    dlg.page_width_spin.setValue(260.0)                       # the page only
+    out = dlg.result_page()
+    assert out.page_mm == (260.0, 100.0) and out.size_mm == (120.125, 80.375)

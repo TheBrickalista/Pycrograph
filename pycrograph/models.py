@@ -29,9 +29,9 @@ from pydantic import BaseModel, Field
 
 # Bump when the on-disk schema changes incompatibly; storage.load_project
 # refuses files with a higher version than it knows.
-PROJECT_FORMAT_VERSION = 5   # 2: Figure.page is a PageSetup; 3: InsetStyle region group;
-                             # 4: InsetStyle.show_number; 5: ImageRef.plane_axis_override
-                             # (migrations.py)
+PROJECT_FORMAT_VERSION = 6   # 2: Figure.page is a PageSetup; 3: InsetStyle region group;
+                             # 4: InsetStyle.show_number; 5: ImageRef.plane_axis_override;
+                             # 6: PageSetup.height_mode (migrations.py)
 
 Rotation = Literal[0, 90, 180, 270]
 
@@ -344,6 +344,15 @@ class PageSetup(BaseModel):
     """Paper of a figure: a journal preset plus the actual page size.
     width_mm / height_mm are the portrait size; landscape swaps them.
 
+    Canvas terms (docs/guide/page-setup.md): the *page* is the preset's
+    width × maximum height (`page_mm`), a reference drawn on screen and
+    never exported; the *panel* is `size_mm`, the only thing exported.
+
+    `height_mode` "fit": the panel's height follows the content (the lowest
+    panel or outside label; FigureEditor stores it in height_mm at every
+    change, so every reader sees the real size). It applies only to one
+    portrait page (`fits`); otherwise the height is fixed.
+
     A preset gives the size as laid out (width × maximum height). A clearly
     landscape page — at least LANDSCAPE_ASPECT (1.25) times wider than tall:
     every slide (4:3 and wider), landscape paper — opens in landscape with
@@ -360,6 +369,7 @@ class PageSetup(BaseModel):
     background: str = "#FFFFFF"
     grid_mm: float = Field(1.0, gt=0)
     snap: bool = True
+    height_mode: Literal["fixed", "fit"] = "fixed"
 
     @staticmethod
     def preset_layout(preset: PagePreset) -> tuple[float, float, str]:
@@ -382,6 +392,25 @@ class PageSetup(BaseModel):
         if self.orientation == "landscape":
             return self.height_mm, self.width_mm
         return self.width_mm, self.height_mm
+
+    @property
+    def page_mm(self) -> tuple[float, float]:
+        """The page (reference, never exported): the preset's width × maximum
+        height. Orientation turns only the panel (size_mm)."""
+        return self.preset.width_mm, self.preset.max_height_mm
+
+    @property
+    def layout_mm(self) -> tuple[float, float]:
+        """Where new content is placed (insets, auto-layout warnings): the
+        panel, except that a fit panel grows down to the page's maximum
+        height (or its current height, if taller)."""
+        w, h = self.size_mm
+        return (w, max(h, self.preset.max_height_mm)) if self.fits else (w, h)
+
+    @property
+    def fits(self) -> bool:
+        """The panel's height follows the content: "fit", one page, portrait."""
+        return self.height_mode == "fit" and self.n_pages == 1 and self.orientation == "portrait"
 
 
 class Overlay(BaseModel):

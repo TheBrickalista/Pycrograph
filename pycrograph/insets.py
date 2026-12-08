@@ -89,7 +89,7 @@ def place(figure: Figure, parent: Panel, w: float, h: float, gap_mm: float,
     """Right of the parent, moved down past panels it would overlap, kept on
     the page (shifted left if needed), snapped to the page grid. `extra` =
     panels not yet in the figure that must be avoided too."""
-    page_w, page_h = figure.page.size_mm
+    page_w, page_h = figure.page.layout_mm
     x = parent.x_mm + parent.width_mm + gap_mm
     if x + w > page_w:
         x = max(0.0, page_w - w)
@@ -140,7 +140,7 @@ def place_below(figure: Figure, parent: Panel, w: float, h: float, gap_mm: float
     parent's bottom + gap_mm. With `push`, moved further down past panels it
     would overlap (and snapped to the page grid, like place()). None when
     there is no room (off the page, or an overlap without `push`)."""
-    page_w, page_h = figure.page.size_mm
+    page_w, page_h = figure.page.layout_mm
     x, y = parent.x_mm + dx, parent.y_mm + parent.height_mm + gap_mm
     others = [_rect(q) for q in list(figure.panels) + list(extra)
               if q.page == parent.page and q.id != parent.id]
@@ -447,7 +447,7 @@ def replicate_inset(figure: Figure, src_inset: Panel, targets: Iterable[Panel],
                               dx=below[0])
         else:
             x, y = tgt.x_mm + dx, tgt.y_mm + dy
-            page_w, page_h = figure.page.size_mm
+            page_w, page_h = figure.page.layout_mm
             box = (x, y, inset.width_mm, inset.height_mm)
             clash = (x < 0 or y < 0 or x + inset.width_mm > page_w or y + inset.height_mm > page_h
                      or any(_overlaps(box, _rect(q))

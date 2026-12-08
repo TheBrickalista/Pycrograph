@@ -1,9 +1,10 @@
 # Pycrograph
 # SPDX-License-Identifier: GPL-3.0-only
-"""Send to Pyblication (--project ID --figure FIG --export-to PATH): the
+"""Keep this version (--project ID --figure FIG --export-to PATH): the
 figure's one-page PDF and its sidecar are written to the panel file
 Pyblication watches, staged and moved into place together, replacing only a
-previous export of this project. Without the options nothing changes."""
+previous export of this project. Without the options nothing changes. (The
+same Keep on the live link: test_live_link_socket.py.)"""
 
 from __future__ import annotations
 
@@ -70,8 +71,11 @@ def setup(app, workspace, mm_tiff, stk_tc, tmp_path, monkeypatch):
     w.close()
 
 
-def _send(w, confirm=lambda issues: True):
-    return w.figures_tab.send_to_pyblication(confirm=confirm)
+def _keep(w, confirm=lambda issues: True):
+    """The Keep button's path, the consistency dialog replaced by confirm.
+    The KeepResult if it was kept, else None."""
+    result = w.figures_tab.keep_version(confirm=confirm)
+    return result if result is not None and result.ok else None
 
 
 def _sidecar(path: Path) -> Path:
@@ -79,7 +83,7 @@ def _sidecar(path: Path) -> Path:
 
 
 def _state(w, path: Path):
-    """What a failed or refused send must leave unchanged."""
+    """What a failed or refused Keep must leave unchanged."""
     def read(f):
         return f.read_bytes() if f.exists() else None
     return (read(path), read(_sidecar(path)), len(w.project.operation_log),
@@ -116,7 +120,7 @@ def test_parse_and_check(tmp_path, argv, expected):
         assert got == tuple(e.format(**names) if e else e for e in expected)
     else:
         assert got[:2] == (None, None)
-        assert got[2].startswith("Send to Pyblication is not available: ") and expected in got[2]
+        assert got[2].startswith("Keep this version is not available: ") and expected in got[2]
 
 
 def test_main_routes_the_options(monkeypatch, tmp_path):
@@ -136,10 +140,10 @@ def test_main_routes_the_options(monkeypatch, tmp_path):
 # ================================================================== action
 def test_hidden_without_the_options(app, setup):
     w, _fig, _path = setup
-    assert w.figures_tab.send_target is None
-    assert not w.figures_tab.a_send.isVisible()
-    assert not w.figures_tab.send_btn.isVisibleTo(w)
-    assert not w._send_separator.isVisible()
+    assert w.figures_tab.keep_target is None
+    assert not w.figures_tab.a_keep.isVisible()
+    assert not w.figures_tab.keep_btn.isVisibleTo(w)
+    assert not w._keep_separator.isVisible()
 
 
 def test_launch_options_show_it_and_select_the_figure(app, setup, dialogs):
@@ -149,57 +153,61 @@ def test_launch_options_show_it_and_select_the_figure(app, setup, dialogs):
     w.tabs.setCurrentWidget(w.home)
     app_module.apply_launch_options(w, w.project.project.id, str(path), fig.id)
     tab = w.figures_tab
-    assert tab.a_send.isVisible() and tab.send_btn.isVisibleTo(w) and w._send_separator.isVisible()
+    assert tab.a_keep.isVisible() and tab.keep_btn.isVisibleTo(w) and w._keep_separator.isVisible()
     assert tab.current_figure().id == fig.id and w.tabs.currentWidget() is tab
-    assert tab.a_send.isEnabled() and str(path) in tab.a_send.toolTip()
+    assert tab.a_keep.isEnabled() and str(path) in tab.a_keep.toolTip()
     assert dialogs == []
 
 
-def test_bound_to_the_project_and_the_figure(app, setup, workspace, dialogs):
+def test_bound_to_the_project_not_to_the_displayed_figure(app, setup, workspace, dialogs):
+    """Keep always writes the figure Pyblication opened, whichever figure
+    is displayed; it needs that project open."""
     w, fig, path = setup
     tab = w.figures_tab
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
-    assert tab.a_send.isEnabled()
+    w.enable_keep(w.project.project.id, fig.id, path)
+    assert tab.a_keep.isEnabled()
     other = tab.new_figure("Other")
     tab.select_figure(other.id)
-    assert not tab.a_send.isEnabled()
-    assert tab.a_send.toolTip() == f"Open figure “{fig.name}” to send it"
-    assert _send(w) is None and not path.exists()
-    tab.select_figure(fig.id)
-    assert tab.a_send.isEnabled()
+    assert tab.a_keep.isEnabled() and f"“{fig.name}”" in tab.a_keep.toolTip()
+    assert _keep(w) is not None and path.is_file()
+    assert w.project.operation_log[-1].target_id == fig.id
+    assert tab.current_figure().id == other.id                       # not switched
     second = workspace.create_project("Second")
     w.open_project_by_id(second.project.id)
-    assert not tab.a_send.isEnabled() and "Open project" in tab.a_send.toolTip()
+    assert not tab.a_keep.isEnabled() and "Open project" in tab.a_keep.toolTip()
+    r = tab.keep_version(confirm=lambda i: True)
+    assert (r.ok, r.reason) == (False, "error") and "is not open" in r.detail
+    assert [d[1] for d in dialogs] == ["Not kept"]
 
 
 def test_unknown_figure_or_project_leaves_it_disabled(app, setup, dialogs):
     w, _fig, path = setup
     app_module.apply_launch_options(w, w.project.project.id, str(path), "nosuchfigure")
     tab = w.figures_tab
-    assert tab.a_send.isVisible() and not tab.a_send.isEnabled()
-    assert tab.a_send.toolTip() == "Figure nosuchfigure is not in project “Exp”"
+    assert tab.a_keep.isVisible() and not tab.a_keep.isEnabled()
+    assert tab.a_keep.toolTip() == "Figure nosuchfigure is not in project “Exp”"
     app_module.apply_launch_options(w, "nosuchproject", str(path), "f1")
     assert [d[1] for d in dialogs] == ["Open project"]               # the usual refusal
-    assert tab.a_send.isVisible() and not tab.a_send.isEnabled()
+    assert tab.a_keep.isVisible() and not tab.a_keep.isEnabled()
 
 
 def test_invalid_options_explained_once(app, setup, dialogs):
     w, _fig, _path = setup
     app_module.apply_launch_options(w, w.project.project.id, None, None,
-                                    "Send to Pyblication is not available: because.")
-    assert dialogs == [("warning", "Send to Pyblication",
-                        "Send to Pyblication is not available: because.")]
-    assert not w.figures_tab.a_send.isVisible()
+                                    "Keep this version is not available: because.")
+    assert dialogs == [("warning", "Opened from Pyblication",
+                        "Keep this version is not available: because.")]
+    assert not w.figures_tab.a_keep.isVisible()
 
 
-# ==================================================================== send
-def test_send_writes_pdf_and_sidecar_at_their_final_names(app, setup, dialogs):
+# ==================================================================== keep
+def test_keep_writes_pdf_and_sidecar_at_their_final_names(app, setup, dialogs):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     n = len(w.project.operation_log)
     statuses = []
     w.figures_tab.status_message.connect(statuses.append)
-    result = _send(w)
+    result = _keep(w)
     assert result is not None and dialogs == []
     assert path.is_file() and _sidecar(path).is_file() and _leftovers(path.parent) == []
     new = w.project.operation_log[n:]
@@ -220,16 +228,16 @@ def test_send_writes_pdf_and_sidecar_at_their_final_names(app, setup, dialogs):
     assert r["project_id"] == w.project.project.id
     assert r["provenance"]["figure"]["id"] == fig.id
     assert r["provenance"]["raw_members_from"] == "sidecar"
-    assert statuses[-1].startswith("Sent to Pyblication: cells.pdf")
+    assert statuses[-1].startswith("Kept this version: cells.pdf")
 
 
 def test_a_previous_export_is_replaced_with_its_sidecar(app, setup, dialogs):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
-    first = _send(w)
+    w.enable_keep(w.project.project.id, fig.id, path)
+    first = _keep(w)
     old_side = _sidecar(path).read_bytes()
-    fig.legend = "changed after the first send"
-    second = _send(w)
+    fig.legend = "changed after the first keep"
+    second = _keep(w)
     assert first is not None and second is not None and dialogs == []
     assert _sidecar(path).read_bytes() != old_side
     entries = [e for e in w.project.operation_log if e.operation == "export.figure"]
@@ -240,42 +248,42 @@ def test_a_previous_export_is_replaced_with_its_sidecar(app, setup, dialogs):
 
 def test_multi_page_figure_is_refused(app, setup, dialogs):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     fig.page.n_pages = 2
     before = _state(w, path)
-    assert _send(w) is None
-    assert dialogs == [("warning", "Not sent to Pyblication",
+    assert _keep(w) is None
+    assert dialogs == [("warning", "Not kept",
                         "Pyblication panels are one page; this figure has 2.")]
     assert _state(w, path) == before
 
 
 def test_cancelling_the_consistency_dialog_writes_nothing(app, setup, dialogs):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     asked = []
     before = _state(w, path)
-    assert _send(w, confirm=lambda issues: asked.append(issues) or False) is None
+    assert _keep(w, confirm=lambda issues: asked.append(issues) or False) is None
     assert asked and asked[0]                                    # there were issues to confirm
     assert _state(w, path) == before and _leftovers(path.parent) == []
 
 
 def test_read_only_is_refused(app, setup, dialogs):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     w._set_read_only(w.project.project.id, True)
     before = _state(w, path)
-    assert _send(w) is None
+    assert _keep(w) is None
     assert [d[1] for d in dialogs] == ["Read-only"]
     assert _state(w, path) == before
 
 
 def test_missing_source_is_refused(app, setup, dialogs, mm_tiff):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     Path(mm_tiff).unlink()
     before = _state(w, path)
-    assert _send(w) is None
-    assert dialogs[0][1] == "Not sent to Pyblication" and "missing" in dialogs[0][2]
+    assert _keep(w) is None
+    assert dialogs[0][1] == "Not kept" and "missing" in dialogs[0][2]
     assert _state(w, path) == before and _leftovers(path.parent) == []
 
 
@@ -306,14 +314,14 @@ def _fail_nth(monkeypatch, name: str, n: int, folder: Path):
 def test_a_failure_before_or_during_the_replaces_changes_nothing(app, setup, dialogs, monkeypatch,
                                                                  previous, name, n):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     if previous:
-        assert _send(w) is not None
+        assert _keep(w) is not None
         fig.legend = "second version"
     before = _state(w, path)
     _fail_nth(monkeypatch, name, n, path.parent)
-    assert _send(w) is None
-    assert dialogs[-1][:2] == ("critical", "Send error") and "injected failure" in dialogs[-1][2]
+    assert _keep(w) is None
+    assert dialogs[-1][:2] == ("critical", "Keep error") and "injected failure" in dialogs[-1][2]
     assert _state(w, path) == before
     assert _leftovers(path.parent) == []
 
@@ -322,15 +330,15 @@ def test_a_failure_before_or_during_the_replaces_changes_nothing(app, setup, dia
 def test_a_folder_sync_failure_after_the_replaces_keeps_the_new_files(app, setup, dialogs,
                                                                       monkeypatch, previous):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     if previous:
-        assert _send(w) is not None
+        assert _keep(w) is not None
         fig.legend = "second version"
     n = len(w.project.operation_log)
     _fail_nth(monkeypatch, "_fsync_dir", 1, path.parent)
-    result = _send(w)
-    assert result is not None and result.sync_warning == X.SYNC_WARNING
-    assert dialogs[-1] == ("warning", "Send to Pyblication", X.SYNC_WARNING)
+    result = _keep(w)
+    assert result is not None
+    assert dialogs[-1] == ("warning", "Keep this version", X.SYNC_WARNING)
     new = w.project.operation_log[n:]
     assert [e.operation for e in new] == ["export.figure"]
     assert new[0].new_value["files"][0]["sha256"] == sha256_file(path)       # the new file stays
@@ -340,19 +348,19 @@ def test_a_folder_sync_failure_after_the_replaces_keeps_the_new_files(app, setup
 
 def test_hard_link_unavailable_falls_back_to_a_copy(app, setup, dialogs, monkeypatch):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
-    assert _send(w) is not None
+    w.enable_keep(w.project.project.id, fig.id, path)
+    assert _keep(w) is not None
     monkeypatch.setattr(X.os, "link", lambda *a, **k: (_ for _ in ()).throw(OSError("no links")))
     fig.legend = "second version"
     before = _state(w, path)
     _fail_nth(monkeypatch, "replace", 2, path.parent)                # PDF replace fails
-    assert _send(w) is None
+    assert _keep(w) is None
     assert _state(w, path) == before and _leftovers(path.parent) == []
 
 
 def test_sidecar_lands_before_the_pdf(app, setup, dialogs, monkeypatch):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     order = []
     real = os.replace
 
@@ -361,20 +369,20 @@ def test_sidecar_lands_before_the_pdf(app, setup, dialogs, monkeypatch):
             order.append(Path(dst).name)
         return real(src, dst, *a, **k)
     monkeypatch.setattr(X.os, "replace", spy)
-    assert _send(w) is not None
+    assert _keep(w) is not None
     assert order == ["cells.pdf.provenance.json", "cells.pdf"]
 
 
 # =========================================================== overwrite guard
 def test_a_foreign_file_is_never_overwritten(app, setup, dialogs):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     path.write_bytes(b"%PDF-1.4 someone else's panel")
     asked = []
     before = _state(w, path)
-    assert _send(w, confirm=lambda i: asked.append(i) or True) is None
+    assert _keep(w, confirm=lambda i: asked.append(i) or True) is None
     assert asked == []                                  # refused before the consistency dialog
-    assert dialogs == [("warning", "Not sent to Pyblication",
+    assert dialogs == [("warning", "Not kept",
                         f"{path} exists and wasn't exported from this project; not overwritten.")]
     assert _state(w, path) == before
 
@@ -391,9 +399,9 @@ def test_an_export_of_another_project_is_never_overwritten(app, setup, dialogs, 
     X.export_figure(workspace, other, ofig, renderer, path, X.ExportSettings("pdf"))
     renderer.close()
     workspace.save_project(other)
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
+    w.enable_keep(w.project.project.id, fig.id, path)
     before = _state(w, path)
-    assert _send(w) is None
+    assert _keep(w) is None
     assert "wasn't exported from this project" in dialogs[-1][2]
     assert _state(w, path) == before
 
@@ -401,8 +409,8 @@ def test_an_export_of_another_project_is_never_overwritten(app, setup, dialogs, 
 def test_a_change_between_render_and_replace_is_never_overwritten(app, setup, dialogs,
                                                                   monkeypatch):
     w, fig, path = setup
-    w.enable_send_to_pyblication(w.project.project.id, fig.id, path)
-    assert _send(w) is not None
+    w.enable_keep(w.project.project.id, fig.id, path)
+    assert _keep(w) is not None
     fig.legend = "second version"
     real = X._fsync_file
 
@@ -413,29 +421,27 @@ def test_a_change_between_render_and_replace_is_never_overwritten(app, setup, di
     monkeypatch.setattr(X, "_fsync_file", meanwhile)
     n = len(w.project.operation_log)
     side = _sidecar(path).read_bytes()
-    assert _send(w) is None
-    assert dialogs[-1] == ("warning", "Not sent to Pyblication",
-                           f"{path} changed while sending; not overwritten.")
+    assert _keep(w) is None
+    assert dialogs[-1] == ("warning", "Not kept",
+                           f"{path} changed while keeping; not overwritten.")
     assert path.read_bytes() == b"%PDF-1.4 written by someone else meanwhile"
     assert _sidecar(path).read_bytes() == side
     assert len(w.project.operation_log) == n and _leftovers(path.parent) == []
 
 
-# ================================================= normal export unchanged
-def test_the_export_dialog_path_writes_directly_as_before(app, setup, dialogs, monkeypatch,
-                                                          tmp_path):
+# ================================================= normal export: staged too
+def test_the_export_dialog_path_is_staged_and_rechecks_the_lock(app, setup, dialogs, tmp_path):
+    """The normal Export is staged like Keep (a PDF is patched to its exact
+    page box before it is moved into place), and the edit lock is checked
+    again right before the files are replaced."""
     w, _fig, _path = setup
     out = tmp_path / "normal"
     out.mkdir()
-
-    def no_replace(src, dst, *a, **k):
-        if Path(dst).parent == out:
-            raise AssertionError("normal export must not stage")
-        return os.replace(src, dst, *a, **k)
-    monkeypatch.setattr(X, "part_path", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
-    monkeypatch.setattr(X, "_install", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
     statuses = []
     w.figures_tab.status_message.connect(statuses.append)
+    calls = []
+    real = w.figures_tab.edit_lock_lost
+    w.figures_tab.edit_lock_lost = lambda **k: calls.append(k) or real(**k)
     result = w.figures_tab.export_figure(out / "fig.pdf", X.ExportSettings("pdf"),
                                          confirm=lambda i: True)
     assert result is not None and result.sync_warning is None
@@ -445,6 +451,7 @@ def test_the_export_dialog_path_writes_directly_as_before(app, setup, dialogs, m
                                      "sha256": sha256_file(out / "fig.pdf")}]
     assert statuses[-1].startswith("Exported 1 file + fig.pdf.provenance.json")
     assert dialogs == []
+    assert [c.get("quiet", False) for c in calls] == [False, True]      # before, and at replace
 
 
 # ==================================================================== plugin
@@ -476,3 +483,70 @@ def test_describe_lists_open_project_send_and_open_project_is_unchanged():
     with patch.object(plugin.subprocess, "Popen") as popen:
         plugin.open_project("p1", None)
     assert popen.call_args.args[0] == [sys.executable, "-m", "pycrograph", "--project", "p1"]
+
+
+def test_open_project_live_builds_the_command(tmp_path):
+    ws = tmp_path / "ws"
+    pj = ws / "projects" / "p1" / "project.json"
+    canvas = {"preset": None, "page_width_mm": 150, "page_height_mm": 200,
+              "panel_width_mm": 120.5, "panel_height_mm": None}
+    with patch.object(plugin.subprocess, "Popen") as popen:
+        plugin.open_project_live("p1", str(pj), "/pyb/panels/cells.pdf",
+                                 {"figure": {"id": "f1"}}, preview_to="/pyb/preview/cells.pdf",
+                                 link="pyb-123", canvas=canvas)
+    (cmd,), kwargs = popen.call_args
+    assert cmd == [sys.executable, "-m", "pycrograph", "--project", "p1",
+                   "--export-to", "/pyb/panels/cells.pdf", "--figure", "f1",
+                   "--preview-to", "/pyb/preview/cells.pdf", "--link", "pyb-123",
+                   "--canvas", json.dumps(canvas, separators=(",", ":"))]
+    assert kwargs["env"][paths.WORKSPACE_ENV] == str(ws)
+    assert kwargs["start_new_session"] is True and kwargs["stdin"] == subprocess.DEVNULL
+    with patch.object(plugin.subprocess, "Popen") as popen:
+        plugin.open_project_live("p1", None, "/x.pdf", {"figure": {"id": "f1"}},
+                                 preview_to="/p.pdf", link="l")
+    assert "--canvas" not in popen.call_args.args[0]
+
+
+@pytest.mark.parametrize(("provenance", "kw", "match"), [
+    (None, {}, "figure id"),
+    ({"figure": {"id": "f1"}}, {"preview_to": ""}, "preview_to and link"),
+    ({"figure": {"id": "f1"}}, {"link": ""}, "preview_to and link"),
+    ({"figure": {"id": "f1"}}, {"canvas": "[]"}, "canvas must be a dict"),
+])
+def test_open_project_live_refuses_without_launching(provenance, kw, match):
+    args = {"preview_to": "/p.pdf", "link": "l", **kw}
+    with patch.object(plugin.subprocess, "Popen") as popen:
+        with pytest.raises(ValueError, match=match):
+            plugin.open_project_live("p1", None, "/x.pdf", provenance, **args)
+    popen.assert_not_called()
+
+
+def test_describe_lists_the_live_link():
+    d = plugin.describe()
+    assert d["live_link"] == 1 and d["open_project_live"] is plugin.open_project_live
+
+
+def test_a_keep_is_shown_next_to_the_button_for_a_few_seconds(app, setup, dialogs):
+    from pycrograph.ui.figures_tab import KEPT_NOTE_MS
+    w, fig, path = setup
+    w.enable_keep(w.project.project.id, fig.id, path)
+    tab = w.figures_tab
+    assert not tab.kept_note.isVisible() and not w._kept_note_action.isVisible()
+    assert _keep(w) is not None
+    when = tab.last_kept["timestamp_utc"]
+    from datetime import datetime
+    expected = f"✓ Kept {datetime.fromisoformat(when).astimezone():%H:%M:%S}"
+    assert tab.kept_note.isVisible() and tab.kept_note.text() == expected
+    assert w._kept_note_action.isVisible() and w.kept_note.text() == expected
+    assert w._kept_note_timer.isActive() and w._kept_note_timer.interval() == KEPT_NOTE_MS
+    w._kept_note_timer.timeout.emit()                            # a few seconds later
+    assert not tab.kept_note.isVisible() and not w._kept_note_action.isVisible()
+    assert w.keep_status_label.isVisible()                       # the status bar keeps it
+
+
+def test_no_kept_note_when_nothing_was_kept(app, setup, dialogs):
+    w, fig, path = setup
+    w.enable_keep(w.project.project.id, fig.id, path)
+    path.write_bytes(b"%PDF-1.4 someone else's panel")
+    assert _keep(w) is None
+    assert not w.figures_tab.kept_note.isVisible() and not w._kept_note_action.isVisible()

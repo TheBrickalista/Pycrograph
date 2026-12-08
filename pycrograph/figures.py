@@ -39,6 +39,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Optional
 
+from . import canvas as CV
 from . import insets as I
 from . import layout as L
 from . import viewport
@@ -298,10 +299,15 @@ class FigureEditor:
     """All model changes of one figure. `save` is called after every gesture
     that wrote log entries, so project.json and the log never disagree."""
 
-    def __init__(self, project: Project, figure: Figure, save: Callable[[], None]):
+    def __init__(self, project: Project, figure: Figure, save: Callable[[], None],
+                 measure: Optional[CV.Measure] = None):
+        """`measure(figure)`: the content's extents as drawn (the Figures tab
+        passes a Qt measurer, ui/content_extent.py); None: the estimate
+        (canvas.estimated_extents). Used for a fit height and scaling."""
         self.project = project
         self.figure = figure
         self.save = save
+        self.measure = measure
         self.history = FigureHistory()
         # Open continuous gesture: (snapshot before, operation, label, key)
         self._live: Optional[tuple[Snapshot, str, str, str]] = None
@@ -367,11 +373,37 @@ class FigureEditor:
         # One place for every path (edit, resize, layout tools, rotation,
         # paste viewport...): linked inset groups stay one inset repeated.
         self.last_region = self._sync_groups(before)
+        self._apply_fit()
         n = log_figure_changes(self.project, self.figure, before, operation, note)
         if n:
             self.history.push(before, snapshot(self.figure), label)
             self.save()
         return n
+
+    # ---- canvas: fit height ------------------------------------------------
+    def extents(self, figure: Optional[Figure] = None) -> CV.Extents:
+        fig = figure or self.figure
+        return self.measure(fig) if self.measure is not None else CV.estimated_extents(fig)
+
+    def _apply_fit(self) -> bool:
+        """A fit panel's height follows the content (PageSetup.fits): in the
+        same log batch and undo step as the change that moved the content."""
+        return CV.apply_fit(self.figure, self.measure)
+
+    def refit(self, note: str) -> bool:
+        """Re-fit after a change made outside this editor that moves what is
+        drawn (label text from stains, tags, key-values, dataset names).
+        Logged (figure.page.fit) and saved, not an
+        undo step. Opening or showing a figure never calls this."""
+        if not self.figure.page.fits:
+            return False
+        self.flush()
+        before = snapshot(self.figure)
+        if not self._apply_fit():
+            return False
+        if log_figure_changes(self.project, self.figure, before, "figure.page.fit", note):
+            self.save()
+        return True
 
     def ref(self, panel: Panel) -> Optional[ImageRef]:
         return self.project.images.get(panel.image_id)
@@ -509,14 +541,29 @@ class FigureEditor:
             self._order = [p.id for p in panels]
             return fn(panels, refs)
 
-    def set_page(self, page: PageSetup) -> bool:
+    def set_page(self, page: PageSetup, scale: Optional[float] = None,
+                 label: str = "Page setup", note: Optional[str] = None) -> bool:
         """Page setup (one figure-level log entry). Pages holding panels are
-        never removed."""
+        never removed. `scale`: also scale the content by that factor
+        (canvas.scale_content), in the same gesture: one undo step."""
         last = max((p.page for p in self.figure.panels), default=0)
         if page.n_pages <= last:
             raise ValueError(f"page {last + 1} holds panels: keep at least {plural(last + 1, 'page')}")
-        with self.gesture("figure.page.set", "Page setup"):
+        with self.gesture("figure.page.set", label, note):
             self.figure.page = page.model_copy(deep=True)
+            if scale is not None and abs(scale - 1.0) > 1e-9:
+                self._order = [p.id for p in self.figure.panels]
+                CV.scale_content([p for p in self.figure.panels if p.page == 0], scale)
+        return True
+
+    def scale_content(self, k: float, label: str = "Scale content to panel width") -> bool:
+        """x, y, width and height of every panel (page 1) times k, crops
+        unchanged; fonts and lines keep their pt size. One gesture."""
+        if abs(k - 1.0) <= 1e-9:
+            return False
+        with self.gesture("figure.layout.scale", label, f"content scaled ×{k:.4g}"):
+            self._order = [p.id for p in self.figure.panels]
+            CV.scale_content([p for p in self.figure.panels if p.page == 0], k)
         return True
 
     # ---- undo / redo -----------------------------------------------------
@@ -527,6 +574,7 @@ class FigureEditor:
         current = snapshot(self.figure)
         before, _after, label = self.history.pop_undo()
         restore(self.figure, before)
+        self._apply_fit()
         if log_figure_changes(self.project, self.figure, current, "figure.undo", note=label):
             self.save()
         return True
@@ -538,6 +586,7 @@ class FigureEditor:
         current = snapshot(self.figure)
         _before, after, label = self.history.pop_redo()
         restore(self.figure, after)
+        self._apply_fit()
         if log_figure_changes(self.project, self.figure, current, "figure.redo", note=label):
             self.save()
         return True

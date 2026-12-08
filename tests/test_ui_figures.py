@@ -98,7 +98,9 @@ def test_add_move_resize_delete_undo(app, window, workspace, mm_tiff, stk_tc):
     assert pb.channels[1].lut == "magenta"
     assert [c.model_dump() for c in pb.channels] == \
         [c.model_dump() for c in proj.images[ids[1]].display.channels]
-    assert fig.page.size_mm == (183.0, 170.0)               # journal width
+    assert fig.page.size_mm[0] == 183.0                     # journal width
+    assert fig.page.fits and fig.page.size_mm[1] == pytest.approx(   # height: fits the panels
+        max(p.y_mm + p.height_mm for p in fig.panels), abs=1e-3)
     view = tab.canvas
     ia, ib = view.item_for(pa.id), view.item_for(pb.id)
     assert ia._pixmap is not None and not ia._pixmap.isNull()
@@ -115,7 +117,7 @@ def test_add_move_resize_delete_undo(app, window, workspace, mm_tiff, stk_tc):
     n = len(proj.operation_log)
     old = {q.id: (q.x_mm, q.y_mm) for q in fig.panels}
     drag(view, centre(ia), centre(ia) + QPointF(10, 20))
-    moved = proj.operation_log[n:]
+    moved = [e for e in proj.operation_log[n:] if e.target_type == "panel"]  # (+ fit height)
     assert [e.operation for e in moved] == ["figure.panel.move"] * 2
     assert {e.target_id for e in moved} == {pa.id, pb.id}
     for q in fig.panels:
@@ -159,7 +161,8 @@ def test_add_move_resize_delete_undo(app, window, workspace, mm_tiff, stk_tc):
     n = len(proj.operation_log)
     tab.a_delete.trigger()
     assert tab.current_figure().panels == []
-    assert [e.operation for e in proj.operation_log[n:]] == ["figure.panel.delete"] * 2
+    assert [e.operation for e in proj.operation_log[n:]
+            if e.target_type == "panel"] == ["figure.panel.delete"] * 2      # (+ fit height)
     tab.a_undo.trigger()
     assert len(tab.current_figure().panels) == 2
     assert view.item_for(pa.id) is not None

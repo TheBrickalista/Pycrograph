@@ -34,10 +34,21 @@ file. Missing or modified sources refuse the export unless explicitly allowed
 
 The consistency issues the user exported despite are listed under
 `consistency_warnings_overridden`, each with its `level` (*critical*,
-*major* or *minor*), `code`, `rule`, message and panel ids. This is
-`report_version` **2** of the figure sidecar; version 1 (Pycrograph 0.2.x)
-gave a `severity` (*error*, *warning*, *info*) instead of `level` and
-`rule`. The `code` values are the same in both. The source-data sidecar
+*major* or *minor*), `code`, `rule`, message and panel ids.
+
+A one-page export also records its canvas: `canvas` (the journal page:
+preset name or `null`, page width and height), `panel` (the exported size:
+width, height or `null` when fit, the height mode and the computed height),
+`images` (per panel: native pixels of the crop and effective ppi at final
+size) and `canvas_warnings` (`{code, message}`, one per code, the panels
+named in the message). The same values are in the export's log entry, the
+warnings there under `warnings`. The existing `warnings` list of the sidecar
+(strings: modified sources and the like) is unchanged.
+
+This is `report_version` **3** of the figure sidecar. Version 2 had no
+canvas records; version 1 (Pycrograph 0.2.x) gave a `severity` (*error*,
+*warning*, *info*) instead of `level` and `rule`. The `code` values are the
+same in all three. The source-data sidecar
 (`*.sources.provenance.json`) is still version 1.
 
 ## Integrity report

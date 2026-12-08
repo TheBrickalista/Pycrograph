@@ -30,20 +30,33 @@ Guarantees:
   storage, export, provenance or render (export imports Qt).
 * Read-only: identify() reads project.json files and the export's sidecar
   and hashes files; it never writes anywhere and ignores edit locks.
-  open_project() and open_project_send() only launch the app.
+  open_project(), open_project_send() and open_project_live() only launch
+  the app.
 
-Optional extension (not part of protocol 1; Pyblication ignores keys it does
+Canvas keys: identify() copies ``canvas``, ``panel``, ``scale``, ``images``
+and ``warnings`` from the matched export.figure entry into the provenance,
+verbatim, when the entry has them (one-page exports); absent otherwise.
+
+Optional extensions (not part of protocol 1; Pyblication ignores keys it does
 not know, so PROTOCOL stays 1):
 
 * ``open_project_send(project_id, project_path, export_to, provenance=None)``:
   launch Pycrograph like ``open_project``, with ``--export-to export_to
   --figure <id>``, where the figure id is ``provenance["figure"]["id"]`` (the
-  provenance identify() returned). The app then offers "Send to Pyblication",
+  provenance identify() returned). The app then offers "Keep this version",
   which writes that figure as a one-page PDF, with its sidecar, to export_to
   (staged and moved into place together; it only replaces a previous export
   of that project), so the file Pyblication watches gets a new version.
   Without a figure id it raises ValueError and launches nothing; the caller
   then falls back to open_project.
+* ``open_project_live(project_id, project_path, export_to, provenance=None,
+  *, preview_to, link, canvas=None)`` (``describe()["live_link"] == 1``):
+  open_project_send plus the live link of PysternBlot's
+  docs/live-link-protocol.md: a live preview written to preview_to after
+  every change, and a local socket named link on which Pyblication can ask
+  for status and Keep. canvas (a dict) is passed as ``--canvas`` JSON. It
+  raises ValueError, launching nothing, without a figure id, with an empty
+  preview_to or link, or a canvas that is not a dict.
 """
 
 from __future__ import annotations
@@ -62,6 +75,11 @@ from . import __version__
 from .paths import WORKSPACE_ENV, default_workspace
 
 PROTOCOL = 1
+LIVE_LINK = 1            # the live link's protocol (live_link.PROTOCOL, without importing it)
+# Keys of an export.figure entry that identify() copies into the provenance
+# verbatim when present (Pyblication's canvas keys; Pycrograph writes no
+# "scale").
+CANVAS_RECORD_KEYS = ("canvas", "panel", "scale", "images", "warnings")
 EXTENSIONS = [".pdf", ".svg", ".png", ".tif", ".tiff"]   # export.FORMATS (+ ".tif")
 _CHUNK = 4 << 20
 _HEX = re.compile(r"^[0-9a-f]{64}$")
@@ -79,6 +97,8 @@ def describe() -> dict[str, Any]:
         "identify": identify,
         "open_project": open_project,
         "open_project_send": open_project_send,
+        "live_link": LIVE_LINK,
+        "open_project_live": open_project_live,
     }
 
 
@@ -354,6 +374,11 @@ def identify(export_path: str) -> Optional[dict[str, Any]]:
     }
     if others:
         provenance["also_logged_in"] = others
+    # Canvas keys (one-page exports), verbatim from the entry; absent, never
+    # null, when the entry has none (docs/concepts/pyblication-plugin.md).
+    for key in CANVAS_RECORD_KEYS:
+        if key in value:
+            provenance[key] = value[key]
 
     members = [{"path": str(path.absolute()), "role": "project", "name": "project.json"}]
     if sidecar_path is not None:
@@ -376,11 +401,25 @@ def identify(export_path: str) -> Optional[dict[str, Any]]:
 
 
 def _command(project_id: str, export_to: Optional[str] = None,
-             figure_id: Optional[str] = None) -> list[str]:
+             figure_id: Optional[str] = None, *, preview_to: Optional[str] = None,
+             link: Optional[str] = None, canvas: Optional[dict] = None) -> list[str]:
     cmd = [sys.executable, "-m", "pycrograph", "--project", project_id]
     if export_to is not None:
         cmd += ["--export-to", str(export_to), "--figure", str(figure_id)]
+    if preview_to is not None:
+        cmd += ["--preview-to", str(preview_to), "--link", str(link)]
+    if canvas is not None:
+        cmd += ["--canvas", json.dumps(canvas, separators=(",", ":"), ensure_ascii=False)]
     return cmd
+
+
+def _figure_id(provenance: Optional[dict], what: str) -> str:
+    figure = provenance.get("figure") if isinstance(provenance, dict) else None
+    figure_id = figure.get("id") if isinstance(figure, dict) else None
+    if not isinstance(figure_id, str) or not figure_id.strip():
+        raise ValueError(f"{what} needs the figure id (provenance['figure']['id']); "
+                         "use open_project instead")
+    return figure_id
 
 
 def _workspace_of(project_path: str) -> Optional[str]:
@@ -402,15 +441,28 @@ def open_project(project_id: str, project_path: Optional[str]) -> None:
 def open_project_send(project_id: str, project_path: Optional[str], export_to: str,
                       provenance: Optional[dict] = None) -> None:
     """open_project, plus --export-to export_to --figure <id>: the app offers
-    "Send to Pyblication" for that figure (optional extension, see the module
+    "Keep this version" for that figure (optional extension, see the module
     docstring). The figure id is provenance["figure"]["id"]; ValueError, and
     nothing launched, without one."""
-    figure = provenance.get("figure") if isinstance(provenance, dict) else None
-    figure_id = figure.get("id") if isinstance(figure, dict) else None
-    if not isinstance(figure_id, str) or not figure_id.strip():
-        raise ValueError("open_project_send needs the figure id (provenance['figure']['id']); "
-                         "use open_project instead")
-    _launch(_command(project_id, export_to, figure_id), project_path)
+    _launch(_command(project_id, export_to, _figure_id(provenance, "open_project_send")),
+            project_path)
+
+
+def open_project_live(project_id: str, project_path: Optional[str], export_to: str,
+                      provenance: Optional[dict] = None, *, preview_to: str, link: str,
+                      canvas: Optional[dict] = None) -> None:
+    """open_project_send plus the live link: --preview-to preview_to, --link
+    link and, if given, --canvas (compact JSON). The app checks them and
+    explains in a dialog any it ignored. ValueError, nothing launched,
+    without a figure id in provenance, for an empty preview_to or link, or a
+    canvas that is not a dict."""
+    figure_id = _figure_id(provenance, "open_project_live")
+    if not preview_to or not link:
+        raise ValueError("open_project_live needs preview_to and link.")
+    if canvas is not None and not isinstance(canvas, dict):
+        raise ValueError("canvas must be a dict (PysternBlot's docs/live-link-protocol.md).")
+    _launch(_command(project_id, export_to, figure_id, preview_to=preview_to, link=link,
+                     canvas=canvas), project_path)
 
 
 def _launch(cmd: list[str], project_path: Optional[str]) -> None:

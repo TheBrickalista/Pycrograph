@@ -36,13 +36,31 @@ sidecar, consistency warnings that were overridden). Sources are verified
 first: missing or modified (SHA-256) sources refuse the export unless
 `allow_modified`; a hash never recorded is computed now and reported.
 The caller saves the project afterwards.
+
+Every export is staged: the files are written to ".<name>.part" next to
+their final names and moved into place together (_install), after
+`before_replace()` (Send: the target is still a previous export; every
+export: the project's edit lock is still ours). On any failure nothing is
+logged and the final files are left as they were.
+
+Exact size (canvas.py): a PDF page is the panel's exact size. Qt's page is
+whole points, so the content is drawn 1:1 (1 scene mm = 1 mm) against the
+top of a page ceil(w) × ceil(h) pt, then every /MediaBox and /TrimBox is
+rewritten in place, at the same byte length, to [0 0 w h]
+(`_exact_page_box`, on a memory map: large files are never read into
+memory). An SVG gets its exact width / height in mm. A one-page export
+records the canvas, the panel, the images and the canvas warnings in its
+log entry and sidecar (canvas.records).
 """
 
 from __future__ import annotations
 
 import html
 import json
+import math
+import mmap
 import os
+import re
 import shutil
 import sys
 from dataclasses import asdict, dataclass, field
@@ -56,7 +74,8 @@ from PySide6.QtGui import QColor, QFont, QImage, QPageSize, QPainter, QPdfWriter
 from PySide6.QtSvg import QSvgGenerator
 
 from . import __version__
-from .consistency import SMOOTH_INSET_WARNING, insets_below_dpi
+from . import canvas as CV
+from .consistency import SMOOTH_INSET_WARNING, check_figure, insets_below_dpi
 from .figures import panel_channel
 from .jsonsafe import dumps_strict
 from .labels import channel_name
@@ -68,6 +87,7 @@ from .provenance import (
 )
 from .render import PanelRenderer, RenderError
 from .storage import RefStatus, Workspace, check_image, log_operation, sha256_file, utc_now
+from .ui.content_extent import scene_extents
 from .ui.scene_builder import export_scene, rgb_to_qimage
 from .ui_text import plural
 
@@ -76,17 +96,29 @@ FORMATS: tuple[str, ...] = ("pdf", "svg", "tiff", "png")
 RESAMPLING: tuple[str, ...] = ("nearest", "smooth")
 PDF_RESOLUTION = 1200                 # device units of the PDF painter (vector precision)
 SVG_UNITS_PER_MM = 10                 # SVG user units per mm (viewBox)
+PT_PER_MM = 72.0 / 25.4
 
 
 class ExportRefused(RuntimeError):
     """The export cannot be made faithfully (missing / modified source)."""
 
 
-class SendRefused(ExportRefused):
-    """Send to Pyblication declined to overwrite the target file."""
+class KeepRefused(ExportRefused):
+    """Keep this version declined to overwrite the target file (it is not a
+    previous export of this project)."""
 
 
-SYNC_WARNING = ("Sent, but the folder couldn't be synced to disk; if the computer crashes now "
+class EditLockLost(ExportRefused):
+    """Another window took this project's edit lock over while exporting:
+    nothing was installed (the log could not record it)."""
+
+
+class PdfPageBoxError(RuntimeError):
+    """The PDF's page box could not be set to the exact panel size (nothing
+    is installed or logged)."""
+
+
+SYNC_WARNING = ("Written, but the folder couldn't be synced to disk; if the computer crashes now "
                 "the previous version may come back.")
 
 
@@ -230,7 +262,7 @@ def _install(pairs: list[tuple[Path, Path]],
              before_replace: Optional[Callable[[], None]]) -> Optional[str]:
     """Move staged files onto their final names, all or nothing.
 
-    Each staged file is fsynced, before_replace() runs (it raises SendRefused
+    Each staged file is fsynced, before_replace() runs (it raises KeepRefused
     when a target changed meanwhile), each existing target is backed up
     (".<name>.bak.part"), then the files are os.replace()d in order (sidecar
     first, PDF last: when the PDF appears, its sidecar is already there).
@@ -276,9 +308,15 @@ def _install(pairs: list[tuple[Path, Path]],
 
 # ------------------------------------------------------------------- writers
 def _pdf(scene, figure: Figure, path: Path, meta: dict[str, str], info_page) -> None:
+    """Every page (and the info pages) at the panel's exact size: drawn 1:1
+    against the top of a whole-point page, then cut to size
+    (_exact_page_box)."""
     w_mm, h_mm = figure.page.size_mm
+    w_pt, h_pt = w_mm * PT_PER_MM, h_mm * PT_PER_MM
+    page_w, page_h = math.ceil(w_pt - 1e-9), math.ceil(h_pt - 1e-9)
     writer = QPdfWriter(str(path))
-    writer.setPageSize(QPageSize(QSizeF(w_mm, h_mm), QPageSize.Millimeter))
+    writer.setPageSize(QPageSize(QSizeF(page_w, page_h), QPageSize.Point, "",
+                                 QPageSize.ExactMatch))
     writer.setPageMargins(QMarginsF(0, 0, 0, 0))
     writer.setResolution(PDF_RESOLUTION)
     writer.setTitle(figure.name)
@@ -287,14 +325,79 @@ def _pdf(scene, figure: Figure, path: Path, meta: dict[str, str], info_page) -> 
     painter = QPainter(writer)
     painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
                            | QPainter.LosslessImageRendering)
-    target = QRectF(0, 0, writer.width(), writer.height())
+    # The exact box keeps the bottom-left w × h of the page: the content
+    # goes against its top, (page_h - h_pt) below the whole-point page's.
+    dy = (page_h - h_pt) * PDF_RESOLUTION / 72.0
+    k = PDF_RESOLUTION / 25.4                          # device px per mm
     for page in range(figure.page.n_pages):
         if page:
             writer.newPage()
-        scene.render(painter, target, scene.page_rect(page), Qt.IgnoreAspectRatio)
+        painter.save()
+        painter.translate(0.0, dy)
+        painter.scale(k, k)
+        scene.render(painter, QRectF(0, 0, w_mm, h_mm), scene.page_rect(page),
+                     Qt.IgnoreAspectRatio)                 # same size: 1:1
+        painter.restore()
     if info_page is not None:
+        painter.save()
+        painter.translate(0.0, dy)
         info_page(writer, painter)
+        painter.restore()
     painter.end()
+    _exact_page_box(path, w_pt, h_pt)
+
+
+def _box_re(name: bytes) -> re.Pattern:
+    num = rb"([-\d.]+)"
+    return re.compile(b"/" + name + rb"\s*\[\s*" + num + rb"\s+" + num + rb"\s+" + num
+                      + rb"\s+" + num + rb"\s*\]")
+
+
+_MEDIA_BOX_RE = _box_re(b"MediaBox")
+_TRIM_BOX_RE = _box_re(b"TrimBox")
+_REFUSED_PAGE_BOXES = (b"/CropBox", b"/BleedBox", b"/ArtBox")
+
+
+def _box_values(match: re.Match) -> tuple[float, ...]:
+    return tuple(float(v) for v in match.groups())
+
+
+def _exact_page_box(path: Path, w_pt: float, h_pt: float) -> None:
+    """Set every page box of the PDF at path to [0 0 w_pt h_pt], in place
+    and at the same byte length (padded with spaces), so the cross-reference
+    offsets stay valid. Works on a memory map: a large PDF is never read
+    into memory.
+
+    Qt writes one /MediaBox per page and a /TrimBox equal to it; all are
+    rewritten, so they keep agreeing. Raises PdfPageBoxError, changing
+    nothing, if a page box is not one Qt wrote (pages of different sizes,
+    a /TrimBox that differs, a /CropBox, /BleedBox or /ArtBox) or if an
+    exact box would not fit in place of Qt's.
+    # SHARED-CORE candidate (from PysternBlot: pysternblot/ui/export_mixin.py _exact_media_box)"""
+    with open(path, "r+b") as f, mmap.mmap(f.fileno(), 0) as mm:
+        media = list(_MEDIA_BOX_RE.finditer(mm))
+        n_media = len(re.findall(rb"/MediaBox", mm))
+        if not media or len(media) != n_media:
+            raise PdfPageBoxError(f"Unexpected /MediaBox entries in the PDF ({n_media}).")
+        refused = [b.decode() for b in _REFUSED_PAGE_BOXES if mm.find(b) >= 0]
+        if refused:
+            raise PdfPageBoxError(f"Unexpected page boxes in the PDF: {', '.join(refused)}.")
+        trim = list(_TRIM_BOX_RE.finditer(mm))
+        if len(trim) != len(re.findall(rb"/TrimBox", mm)):
+            raise PdfPageBoxError("Unexpected /TrimBox entries in the PDF.")
+        values = {_box_values(m) for m in media + trim}
+        if len(values) != 1:
+            raise PdfPageBoxError("The PDF's pages or page boxes differ in size.")
+        edits = []
+        for match, name in [(m, b"MediaBox") for m in media] + [(t, b"TrimBox") for t in trim]:
+            new = b"/%s [0 0 %.6f %.6f]" % (name, w_pt, h_pt)
+            old_len = match.end() - match.start()
+            if len(new) > old_len:
+                raise PdfPageBoxError("The exact page box does not fit in place of Qt's.")
+            edits.append((match.start(), new[:-1] + b" " * (old_len - len(new)) + b"]"))
+        for start, new in edits:
+            mm[start:start + len(new)] = new
+        mm.flush()
 
 
 def _xmp(figure: Figure, meta: dict[str, str]) -> str:
@@ -333,10 +436,24 @@ def _svg(scene, figure: Figure, page: int, path: Path, meta: dict[str, str]) -> 
     painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
     scene.render(painter, QRectF(0, 0, w_mm * k, h_mm * k), scene.page_rect(page), Qt.IgnoreAspectRatio)
     painter.end()
-    text = path.read_text(encoding="utf-8")
+    text = _exact_svg_size(path.read_text(encoding="utf-8"), w_mm, h_mm)
     block = (f'<metadata id="pycrograph-provenance">{html.escape(json.dumps(meta))}</metadata>\n')
     i = text.find(">", text.find("<svg")) + 1
     path.write_text(text[:i] + "\n" + block + text[i:], encoding="utf-8")
+
+
+def _mm_text(v: float) -> str:
+    return f"{v:.4f}".rstrip("0").rstrip(".") + "mm"
+
+
+def _exact_svg_size(text: str, w_mm: float, h_mm: float) -> str:
+    """Qt writes the root size in 0.1 mm (truncated); the viewBox is exact."""
+    start = text.find("<svg")
+    end = text.find(">", start)
+    head = text[start:end]
+    head = re.sub(r'\bwidth="[^"]*"', f'width="{_mm_text(w_mm)}"', head, count=1)
+    head = re.sub(r'\bheight="[^"]*"', f'height="{_mm_text(h_mm)}"', head, count=1)
+    return text[:start] + head + text[end:]
 
 
 def render_page_raster(scene, figure: Figure, page: int, dpi: int) -> np.ndarray:
@@ -460,16 +577,16 @@ def smooth_inset_warning(project: Project, figure: Figure, settings: ExportSetti
 
 def export_figure(workspace: Workspace, project: Project, figure: Figure, renderer: PanelRenderer,
                   path: str | Path, settings: ExportSettings,
-                  overridden: Optional[list[dict]] = None, *, staged: bool = False,
+                  overridden: Optional[list[dict]] = None, *,
                   before_replace: Optional[Callable[[], None]] = None) -> ExportResult:
     """Write the figure, its sidecar, and log one entry. `overridden` = the
     consistency issues the user chose to export despite (logged).
 
-    staged (Send to Pyblication): every file is written to ".<name>.part"
-    first, and they are moved onto their final names together (_install,
-    with before_replace as a last check); the sidecar, metadata and log name
-    the final files. On any failure nothing is logged and the final files
-    are left as they were."""
+    Staged: every file is written to ".<name>.part" first, and they are
+    moved onto their final names together (_install, with before_replace
+    as a last check: the edit lock, and for Send the target); the sidecar,
+    metadata and log name the final files. On any failure nothing is logged
+    and the final files are left as they were."""
     path = Path(path)
     fmt = settings.format
     if fmt not in FORMATS:
@@ -482,21 +599,25 @@ def export_figure(workspace: Workspace, project: Project, figure: Figure, render
         warnings.append(SMOOTH_INSET_WARNING)          # not blocking; in the sidecar and log
     outputs = output_paths(path, fmt, figure.page.n_pages)
     sidecar_path = path.with_name(sidecar_name(path.name))
+    scene = export_scene(project, figure, renderer, smooth=settings.resampling == "smooth")
+    # Canvas records (one page): the warnings from the checks, on what the
+    # export scene draws.
+    issues = check_figure(project, figure, extents=scene_extents(scene)) \
+        if figure.page.n_pages == 1 else []
+    canvas = CV.records(project, figure, issues)
     sidecar = figure_sidecar(project, figure, settings.to_dict(figure), [p.name for p in outputs],
                              sources, verify_log_chain(project).model_dump(), utc_now(),
-                             overridden, warnings)
+                             overridden, warnings, canvas)
     text = dumps_strict(sidecar, indent=2, ensure_ascii=False)
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Where the bytes go: the final files, or their staged ".part" names.
-    sidecar_file = part_path(sidecar_path) if staged else sidecar_path
-    files = [part_path(p) for p in outputs] if staged else outputs
-    sync_warning = None
+    # The bytes go to staged ".part" names next to the final files.
+    sidecar_file = part_path(sidecar_path)
+    files = [part_path(p) for p in outputs]
     try:
         sidecar_file.write_text(text, encoding="utf-8")
         sidecar_sha = sha256_file(sidecar_file)
         meta = _summary(figure, fmt, sidecar_path, sidecar_sha)
 
-        scene = export_scene(project, figure, renderer, smooth=settings.resampling == "smooth")
         if fmt == "pdf":
             info = (_info_page(project, figure, renderer, sidecar, sidecar_sha)
                     if settings.info_page else None)
@@ -511,13 +632,11 @@ def export_figure(workspace: Workspace, project: Project, figure: Figure, render
                 (_tiff if fmt == "tiff" else _png)(arr, out, dpi, meta)
 
         hashes = {str(p): sha256_file(f) for p, f in zip(outputs, files)}
-        if staged:
-            sync_warning = _install([(sidecar_file, sidecar_path), *zip(files, outputs)],
-                                    before_replace)
+        sync_warning = _install([(sidecar_file, sidecar_path), *zip(files, outputs)],
+                                before_replace)
     finally:
-        if staged:
-            for f in (sidecar_file, *files):
-                f.unlink(missing_ok=True)
+        for f in (sidecar_file, *files):
+            f.unlink(missing_ok=True)
     note = []
     if overridden:
         note.append(f"exported despite {plural(len(overridden), 'consistency issue')}: "
@@ -528,7 +647,8 @@ def export_figure(workspace: Workspace, project: Project, figure: Figure, render
                       "format": fmt, "settings": settings.to_dict(figure),
                       "files": [{"path": p, "sha256": h} for p, h in hashes.items()],
                       "sidecar": {"path": str(sidecar_path), "sha256": sidecar_sha},
-                      "consistency_warnings": overridden or []},
+                      "consistency_warnings": overridden or [],
+                      **canvas},
                   note="; ".join(note) or None)
     return ExportResult(outputs, sidecar_path, hashes, sidecar_sha, warnings, sync_warning)
 

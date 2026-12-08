@@ -122,6 +122,11 @@ class MainWindow(QMainWindow):
         self._render_timer.timeout.connect(self._render)
 
         self.renderer = PanelRenderer(lambda ref: self.ws.resolve_image_path(self.project, ref))
+        # Live link (--preview-to, --link): set by start_live_link() only.
+        self.live_link = None
+        self.canvas_request_error: Optional[str] = None
+        self.keep_status_label: Optional[QLabel] = None
+        self.live_link_label: Optional[QLabel] = None
         self.prefs = load_preferences(self.ws.root)
         self._build_ui()
         self._build_toolbar()
@@ -176,6 +181,13 @@ class MainWindow(QMainWindow):
         self.figures_tab.library_state = lambda: (dict(self.library._thumbs), dict(self._status))
         self.figures_tab.import_handler = lambda dataset_id: self.import_images(dataset_id or None)
         self.figures_tab.is_read_only = lambda: self._is_read_only()
+        self.figures_tab.edit_lock_lost = self.edit_lock_lost
+        # Keep this version on the live link: no save dialog; the figure and
+        # the window come to the front for the consistency dialog.
+        self.figures_tab.save_quiet = lambda: self.save(quiet=True)
+        self.figures_tab.reveal_figure = self.show_figure
+        self.figures_tab.raise_window = self._raise_window
+        self.figures_tab.kept.connect(self._show_kept)
         self.tabs.addTab(self.figures_tab, "Figures")
 
         self.preferences_tab = PreferencesTab(self.prefs, save=self.save_prefs)
@@ -317,24 +329,184 @@ class MainWindow(QMainWindow):
         self.a_integrity = act("Integrity Report…", self.export_integrity)
         tb.addSeparator()
         act("About", self.show_about)
-        # Shown only when launched with --export-to / --figure
-        # (enable_send_to_pyblication). The Figures tab's own action: one
-        # enabled state and tooltip for the toolbar and the tab's button.
-        self._send_separator = tb.addSeparator()
-        self._send_separator.setVisible(False)
-        tb.addAction(self.figures_tab.a_send)
+        # Shown only when launched with --export-to / --figure (enable_keep).
+        # The Figures tab's own action: one enabled state and tooltip for the
+        # toolbar and the tab's button.
+        self._keep_separator = tb.addSeparator()
+        self._keep_separator.setVisible(False)
+        tb.addAction(self.figures_tab.a_keep)
+        from .figures_tab import KEPT_NOTE_STYLE
+        self.kept_note = QLabel("")
+        self.kept_note.setStyleSheet(KEPT_NOTE_STYLE)
+        self._kept_note_action = tb.addWidget(self.kept_note)
+        self._kept_note_action.setVisible(False)
+        self._kept_note_timer = QTimer(self)
+        self._kept_note_timer.setSingleShot(True)
+        self._kept_note_timer.timeout.connect(self._hide_kept_note)
 
-    # ============================================ Send to Pyblication
-    def enable_send_to_pyblication(self, project_id: str, figure_id: str, path) -> None:
-        """Show "Send to Pyblication" (toolbar and Figures tab), writing figure
+    # ============================================ Keep this version
+    def enable_keep(self, project_id: str, figure_id: str, path) -> None:
+        """Show "Keep this version" (toolbar and Figures tab), writing figure
         figure_id of project project_id as a PDF to path (--export-to). It is
-        enabled only while that project is open and that figure is current;
-        when they are, the figure is selected and the Figures tab shown."""
-        self.figures_tab.set_send_target(project_id, figure_id, path)
-        self._send_separator.setVisible(True)
+        enabled only while that project is open (whichever figure is
+        displayed); the figure is selected and the Figures tab shown."""
+        self.figures_tab.set_keep_target(project_id, figure_id, path)
+        self._keep_separator.setVisible(True)
+        if self.keep_status_label is None:
+            # The last Keep (until the next one) and the live preview's
+            # state, permanent in the status bar; hidden until used.
+            self.keep_status_label = QLabel()
+            self.keep_status_label.setVisible(False)
+            self.statusBar().addPermanentWidget(self.keep_status_label)
+            self.live_link_label = QLabel()
+            self.live_link_label.setVisible(False)
+            self.statusBar().addPermanentWidget(self.live_link_label)
         if self.project is not None and self.project.project.id == project_id \
                 and self.project.figure(figure_id) is not None:
             self.show_figure(figure_id)
+
+    def _show_kept(self, kept: dict) -> None:
+        """After a Keep (from the button or from Pyblication): "✓ Kept
+        HH:MM:SS" next to the button, in the toolbar and the Figures tab, for
+        KEPT_NOTE_MS; "Kept HH:MM:SS · name · sha…" in the status bar until
+        the next one; and the live preview is told (it writes only if the
+        figure changed)."""
+        from datetime import datetime
+
+        from .figures_tab import KEPT_NOTE_MS
+        when = datetime.fromisoformat(kept["timestamp_utc"]).astimezone()
+        note = f"✓ Kept {when:%H:%M:%S}"
+        tip = f"Kept as a new version of {kept['path']}\nSHA-256 {kept['sha256']}"
+        for widget in (self.kept_note, self.figures_tab.kept_note):
+            widget.setText(note)
+            widget.setToolTip(tip)
+        self._kept_note_action.setVisible(True)
+        self.figures_tab.kept_note.setVisible(True)
+        self._kept_note_timer.start(KEPT_NOTE_MS)
+        label = self.keep_status_label
+        if label is not None:
+            name = Path(kept["path"]).name
+            label.setText(f"Kept {when:%H:%M:%S} · {name} · {kept['sha256'][:8]}…")
+            label.setToolTip(f"Last kept version: {kept['path']}\nSHA-256 {kept['sha256']}")
+            label.setVisible(True)
+        if self.live_link is not None:
+            self.live_link.schedule()
+
+    def _hide_kept_note(self) -> None:
+        self._kept_note_action.setVisible(False)
+        self.figures_tab.kept_note.setVisible(False)
+
+    def _raise_window(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    # ============================================ live link
+    def start_live_link(self, preview_to: str, link: str) -> None:
+        """--preview-to and --link: the socket server named link, and the live
+        preview of the --figure figure written to preview_to (the first one
+        now). Needs enable_keep first."""
+        from .live_link import LiveLink
+        if self.live_link is not None:
+            self.live_link.close()
+        self.live_link = LiveLink(self, Path(preview_to), link)
+        self.live_link.start()
+
+    def note_canvas_request_error(self, error: str) -> None:
+        """A --canvas that was not applied: the status bar says why, and the
+        live link's replies carry canvas_request {ok: false, detail}."""
+        self.canvas_request_error = error
+        self.statusBar().showMessage(error, 30000)
+
+    def offer_requested_canvas(self, request, ask=None) -> bool:
+        """A valid --canvas: if the --figure figure is not laid out as
+        requested (preset name, page size, panel size), ask once whether to
+        use it. "Use it and scale the content" is offered only when the new
+        panel would cut what is drawn. Yes: one logged gesture (one undo
+        step) with the note "Requested by Pyblication at launch". Not asked
+        in read-only mode, nor when the project or figure Pyblication named
+        is not open; a figure of several pages cannot take it (noted as a
+        canvas_request error). `ask(text, scale_k) -> "scale" | "use" |
+        "keep"` replaces the question (tests). Returns True if applied."""
+        from .. import canvas as CV
+        from ..live_link import page_matches, requested_page
+        tab = self.figures_tab
+        fig = tab.keep_figure()
+        if fig is None or self._is_read_only():
+            return False
+        if fig.page.n_pages > 1:
+            self.note_canvas_request_error(
+                "Canvas requested by Pyblication not applied: figure "
+                f"“{fig.name}” has {fig.page.n_pages} pages (a canvas is one page).")
+            return False
+        if page_matches(fig.page, request):
+            return False
+        page = requested_page(fig.page, request)
+        w, h = page.size_mm
+        k = None
+        cuts = bool(fig.panels) and CV.cuts_content(fig, tab.measure(fig), w,
+                                                     None if page.fits else h)
+        if cuts:
+            k = CV.fit_scale(fig, tab.measure, w, None if page.fits else h)
+        text = self._canvas_question(fig, request, cuts, k)
+        choice = (ask or self._ask_canvas)(text, k if cuts else None)
+        if choice not in ("scale", "use"):
+            return False
+        self.show_figure(fig.id)
+        ed = tab.editor_for(fig)
+        tab.flush()
+        ed.set_page(page, scale=k if choice == "scale" else None,
+                    label="Canvas requested by Pyblication",
+                    note="Requested by Pyblication at launch")
+        tab.refresh()
+        if choice == "scale" and k is not None:
+            tab._report_scaled(k)
+        return True
+
+    @staticmethod
+    def _describe_page(fig) -> str:
+        from ..canvas import record_preset_name
+        page = fig.page
+        pw, ph = page.page_mm
+        w, h = page.size_mm
+        name = record_preset_name(page.preset) or f"custom page {pw:g} × {ph:g} mm"
+        height = "fit to the content" if page.fits else f"{h:g} mm high"
+        return f"{name}; panel {w:g} mm wide, {height}"
+
+    def _canvas_question(self, fig, request, cuts: bool, k) -> str:
+        text = (f"Pyblication asks for this page and panel for figure “{fig.name}”:\n"
+                f"    {request.describe()}\n\n"
+                f"The figure is now:\n    {self._describe_page(fig)}\n")
+        size = request.preset.font_size_pt if request.preset is not None else None
+        if size is not None and abs(size - fig.page.preset.font_size_pt) > 1e-9:
+            text += (f"\nLabels without their own size change from "
+                     f"{fig.page.preset.font_size_pt:g} pt to {size:g} pt (the journal's size).\n")
+        if cuts:
+            text += ("\nAt this size, part of the figure would be cut off. "
+                     + (f"Scaling the content (panel positions and sizes ×{k:.3g}; crops, text "
+                        "and lines unchanged) makes it fit.\n" if k is not None else
+                        "No scale makes it fit (labels alone need more room).\n"))
+        text += ("\nThe change is recorded in the project's log; “Keep the current size” "
+                 "leaves the figure as it is.")
+        return text
+
+    def _ask_canvas(self, text: str, k) -> str:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("Canvas requested by Pyblication")
+        box.setText(text)
+        scale = box.addButton("Use it and scale the content", QMessageBox.AcceptRole) \
+            if k is not None else None
+        use = box.addButton("Use it", QMessageBox.AcceptRole)
+        keep = box.addButton("Keep the current size", QMessageBox.RejectRole)
+        box.setDefaultButton(scale or use)
+        box.exec()
+        clicked = box.clickedButton()
+        if scale is not None and clicked is scale:
+            return "scale"
+        return "use" if clicked is use else ("keep" if clicked is keep else "keep")
 
     def _update_enabled(self) -> None:
         has = self.project is not None
@@ -510,6 +682,8 @@ class MainWindow(QMainWindow):
             self._read_only_holder = None
         self._read_only_notice_shown = False
         self._update_read_only_indicator()
+        if self.live_link is not None:
+            self.live_link.read_only_changed(project_id, read_only)
 
     def _update_read_only_indicator(self) -> None:
         read_only = self._is_read_only()
@@ -542,24 +716,42 @@ class MainWindow(QMainWindow):
                                 "Imports and exports are recorded in the project's log.")
         return True
 
-    def _may_write(self) -> bool:
-        """False (with the matching notice) when a save must be skipped: the
-        project is open read-only, or our edit lock was taken over by another
-        window ("Open anyway"), which switches this one to read-only."""
+    def _may_write(self, quiet: bool = False) -> bool:
+        """False (with the matching notice, unless quiet) when a save must be
+        skipped: the project is open read-only, or our edit lock was taken
+        over by another window ("Open anyway"), which switches this one to
+        read-only."""
         if self._is_read_only():
-            self._notify_change_not_saved()
+            if not quiet:
+                self._notify_change_not_saved()
+            return False
+        if self.edit_lock_lost(action="save", quiet=quiet):
+            return False
+        return True
+
+    def edit_lock_lost(self, action: str = "save", quiet: bool = False) -> bool:
+        """True when another window took this project's edit lock over: this
+        window then turns read-only and (unless quiet) says so once. Checked
+        before every save, and before an export starts and again right
+        before its files are replaced, so no file is written that the log
+        could not record."""
+        if self.project is None:
             return False
         pid = self.project.project.id
-        if pid in self.ws.held_locks and not self.ws.still_holds_lock(pid):
-            self.ws.held_locks.pop(pid, None)
-            self._read_only_holder = self.ws.locked_by_other(pid)
-            self._set_read_only(pid, True)
-            self._read_only_notice_shown = True                # this message says it
+        if pid not in self.ws.held_locks or self.ws.still_holds_lock(pid):
+            return False
+        self.ws.held_locks.pop(pid, None)
+        self._read_only_holder = self.ws.locked_by_other(pid)
+        self._set_read_only(pid, True)
+        self._read_only_notice_shown = True                # this message says it
+        self._update_enabled()
+        if not quiet:
+            what = ("your last change was not saved" if action == "save"
+                    else "nothing was exported")
             QMessageBox.warning(
                 self, "Project opened elsewhere",
-                "Another Pycrograph took over editing this project; your last change was "
-                "not saved.\n\nThis window is now read-only. Reopen the project to edit it again.")
-            return False
+                f"Another Pycrograph took over editing this project; {what}.\n\n"
+                "This window is now read-only. Reopen the project to edit it again.")
         return True
 
     def archive_project(self) -> None:
@@ -616,15 +808,25 @@ class MainWindow(QMainWindow):
         if not p.images:
             self._show_placeholder("Import images (Import Images…) into a dataset.")
 
-    def save(self) -> None:
+    def save(self, quiet: bool = False) -> bool:
         """The single save gate (every gesture, import, export…): skipped in
-        read-only mode, or when the edit lock was lost (see _may_write)."""
-        if self.project is None or not self._may_write():
-            return
+        read-only mode, or when the edit lock was lost (see _may_write).
+        quiet: no dialog (a Keep requested on the live link replies instead).
+        Returns whether the project was saved; a save is followed by the live
+        preview (500 ms later, if the figure changed)."""
+        if self.project is None or not self._may_write(quiet):
+            return False
         try:
             self.ws.save_project(self.project)
         except (ProjectReadOnlyError, ProjectFormatError) as exc:
-            QMessageBox.warning(self, "Project not saved", str(exc))
+            if quiet:
+                self.statusBar().showMessage(f"Project not saved: {exc}", 15000)
+            else:
+                QMessageBox.warning(self, "Project not saved", str(exc))
+            return False
+        if self.live_link is not None:
+            self.live_link.schedule()
+        return True
 
     def save_prefs(self) -> None:
         save_preferences(self.ws.root, self.prefs)
@@ -661,6 +863,8 @@ class MainWindow(QMainWindow):
         from ..archive import ArchiveCancelled, ArchiveError, export_archive
         if self.project is None or self._refuse_if_read_only("export an archive of it"):
             return None
+        if self.edit_lock_lost(action="export"):
+            return None
         self.flush_pending()
         self.figures_tab.flush()
         progress, cancelled, dlg = self._progress("Export archive", f"Writing {Path(path).name}…")
@@ -675,7 +879,11 @@ class MainWindow(QMainWindow):
             return None
         finally:
             dlg.close()
-        self.save()
+        if not self.save():
+            QMessageBox.warning(self, "Archive not recorded",
+                                f"{result.path.name} was written, but the project could not be "
+                                "saved, so the archive is not recorded in its log.")
+            return result
         self.statusBar().showMessage(
             f"Archive written ({result.level}, {result.n_members} members): {result.path.name}"
             + (f" — {'; '.join(result.warnings)}" if result.warnings else ""), 8000)
@@ -946,10 +1154,12 @@ class MainWindow(QMainWindow):
                 rename_dataset(p, ident, name)
                 self.save()
                 self.library.refresh()
+                self._refit_dataset(ident, "re-fitted: dataset renamed")
         elif action == "hide_dataset":
             set_dataset_hidden(p, ident, True)
             self.save()
             self.library.refresh()
+            self._refit_dataset(ident, "re-fitted: dataset hidden")
         elif action == "relink":
             self.relink(ident)
         elif action == "verify":
@@ -970,11 +1180,19 @@ class MainWindow(QMainWindow):
                 add_image_to_dataset(p, ident, ds.id)
                 self.save()
                 self.library.refresh()
+                self.figures_tab.refit_figures([ident], "re-fitted: image added to a dataset")
         elif action == "remove_from_dataset":
             image_id, ds_id = ident.split("|", 1)
             remove_image_from_dataset(p, image_id, ds_id)
             self.save()
             self.library.refresh()
+            self.figures_tab.refit_figures([image_id], "re-fitted: image removed from a dataset")
+
+    def _refit_dataset(self, dataset_id: str, note: str) -> None:
+        """[dataset] label tokens name the datasets holding an image."""
+        ds = self.project.dataset(dataset_id) if self.project is not None else None
+        if ds is not None:
+            self.figures_tab.refit_figures(list(ds.image_ids), note)
 
     def relink(self, image_id: str) -> None:
         if self._refuse_if_read_only("relink its images"):
@@ -1020,6 +1238,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Relinked {plural(len(done) + 1, 'image')}")
         self.save()
         self.renderer.invalidate()
+        if self.live_link is not None:
+            self.live_link.invalidate()
         self.figures_tab.refresh()
         self.check_all_sources(quiet=True)
         if self.ref is not None and self.ref.id == image_id:
@@ -1047,6 +1267,8 @@ class MainWindow(QMainWindow):
         self.flush_pending()
         set_image_annotation(self.project, image_id, field, value)
         self.save()
+        if field in ("tags", "key_values", "channel_stains"):          # label tokens
+            self.figures_tab.refit_figures([image_id], f"re-fitted: image {field} changed")
 
     def _on_stain(self, index: int, text: str) -> None:
         if self.ref is None:
@@ -1182,6 +1404,9 @@ class MainWindow(QMainWindow):
             return
         self.save()
         self.renderer.invalidate(ref.id)
+        if self.live_link is not None:
+            self.live_link.invalidate(ref.id)
+        self.figures_tab.refit_figures([ref.id], "re-fitted: plane axis changed")
         self.library.refresh_metadata()
         s = ref.metadata.shape
         self.statusBar().showMessage(
@@ -1359,6 +1584,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.flush_pending()
         self.figures_tab.flush()
+        if self.live_link is not None:
+            self.live_link.close()          # the closing event, then the server stops
+            self.live_link = None
         self.hashq.cancel_all()
         self._close_source()
         self.renderer.close()

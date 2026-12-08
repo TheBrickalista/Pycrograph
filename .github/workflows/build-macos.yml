@@ -302,9 +302,16 @@ jobs:
           echo "--- spctl assessment (informational) ---"
           spctl -a -t exec -vvv "$APP" || echo "spctl returned non-zero; review output above"
 
+          echo "--- QtNetwork in the bundle (live link with Pyblication) ---"
+          if ! find "$APP" \( -name 'QtNetwork*' -o -name 'QtNetwork.framework' \) | grep -q .; then
+            echo "::error::QtNetwork is not in the bundle; the live link with Pyblication (ui/live_link.py) cannot work."
+            exit 1
+          fi
+          find "$APP" -name 'QtNetwork*' -maxdepth 6 | head -5 | sed 's/^/  /'
+
           echo "--- --selfcheck on the extracted bundle (the artifact users download) ---"
           # Offline (Pycrograph has no network): package metadata, bundled
-          # resources, Qt plugins, and register -> render -> PDF/PNG export of a
+          # resources, Qt plugins, QtNetwork (QLocalServer), and register -> render -> PDF/PNG export of a
           # synthetic image in a temporary workspace (pycrograph/selfcheck.py).
           RESULT="$RUNNER_TEMP/selfcheck.txt"
           rm -f "$RESULT"

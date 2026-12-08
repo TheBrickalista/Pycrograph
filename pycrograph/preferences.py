@@ -81,7 +81,13 @@ class Preferences(BaseModel):
                 or (self.presets[0] if self.presets else PagePreset()))
 
     def new_page(self) -> PageSetup:
-        return PageSetup.from_preset(self.default().model_copy(deep=True))
+        """A new figure's page: the default preset, with a height that fits
+        the content (one portrait page); a landscape preset (slides) keeps
+        its fixed size."""
+        page = PageSetup.from_preset(self.default().model_copy(deep=True))
+        if page.orientation == "portrait":
+            page.height_mode = "fit"
+        return page
 
     def validate_presets(self) -> list[str]:
         """Problems that would make the list unusable (shown, not raised)."""

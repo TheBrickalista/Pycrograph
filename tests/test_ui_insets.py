@@ -86,7 +86,7 @@ def test_create_inset_by_drawing_and_edit_its_rect(app, setup):
     f = tab.current_figure()
     [inset] = I.insets_of(f, pa.id)
     assert view.selected_ids() == [inset.id]
-    [e] = w.project.operation_log[n:]
+    [e] = [e for e in w.project.operation_log[n:] if e.target_type == "panel"]  # (+ fit height)
     assert (e.operation, e.target_id) == ("figure.inset.create", inset.id)
     assert len(tab.current_editor().history._undo) == depth + 1
     s = w.project.images[pa.image_id].metadata.shape

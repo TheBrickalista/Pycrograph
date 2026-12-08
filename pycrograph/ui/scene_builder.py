@@ -17,8 +17,9 @@ model; this module supplies what differs between the two uses:
 - `overlay_builder(...)`: labels / scale bar / border / insets / shapes, with
   one [time] unit per lock group.
 - `export_scene(...)`: a scene with editor decorations OFF (no outlines,
-  selection, handles, guides, page border), images scaled nearest-neighbour
-  unless `smooth`.
+  selection, handles, guides, page border) and no canvas items (`editor`
+  False: no page sheet, shade, width guides or panel handles), images
+  scaled nearest-neighbour unless `smooth`.
 """
 
 from __future__ import annotations
@@ -90,12 +91,19 @@ def ensure_qt_app():
 
 
 def export_scene(project: Project, figure: Figure, renderer: PanelRenderer,
-                 smooth: bool = False, max_side: Optional[int] = None) -> FigureScene:
-    """The figure as exported: native rasters, no editor decorations."""
+                 smooth: bool = False,
+                 max_side: Optional[int] | Callable[[Panel], Optional[int]] = None
+                 ) -> FigureScene:
+    """The figure as exported: native rasters, no editor decorations, and
+    none of the canvas items (page sheet, guides, handles: editor only).
+    max_side: None (native, an export), one cap, or one per panel (the
+    live preview: each panel at its size at the preset's dpi)."""
     ensure_qt_app()
     scene = FigureScene()
     scene.decorations = False
+    scene.editor = False
     scene.smooth_images = smooth
     scene.overlay_builder = overlay_builder(project, lambda: figure)
-    scene.populate(figure, lambda p: panel_visual(project, renderer, p, max_side))
+    side = max_side if callable(max_side) else (lambda _p: max_side)
+    scene.populate(figure, lambda p: panel_visual(project, renderer, p, side(p)))
     return scene

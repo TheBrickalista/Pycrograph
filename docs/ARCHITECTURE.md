@@ -17,8 +17,9 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 
 | Module | Role |
 |---|---|
-| `models.py` | `Project › Dataset › ImageRef`, `ChannelSettings`, `ImageDisplay`, `Figure` (`PageSetup`, `legend`), `Panel` (`PanelBorder`, `InsetStyle`, `Shape`), `OperationLogEntry`. `PROJECT_FORMAT_VERSION = 5` (older projects migrated on load, `migrations.py`) |
-| `migrations.py` | Raw-dict migrations of `project.json` applied before validation (1 → 2: `Figure.page` `PagePreset` → `PageSetup`) |
+| `models.py` | `Project › Dataset › ImageRef`, `ChannelSettings`, `ImageDisplay`, `Figure` (`PageSetup`, `legend`), `Panel` (`PanelBorder`, `InsetStyle`, `Shape`), `OperationLogEntry`. `PROJECT_FORMAT_VERSION = 6` (older projects migrated on load, `migrations.py`). `PageSetup`: `page_mm` (the preset's page, a reference), `size_mm` (the panel, exported), `height_mode` fit / fixed, `fits` |
+| `migrations.py` | Raw-dict migrations of `project.json` applied before validation (1 → 2: `Figure.page` `PagePreset` → `PageSetup`; … 5 → 6: `PageSetup.height_mode = "fixed"`) |
+| `canvas.py` | Canvas without Qt: content extents (estimate; `Extents` = panel id → box in page mm), fit height, panel size, `fit_scale` (largest factor at which the measured content fits) and `scale_content`, and the records of a one-page export (`canvas`, `panel`, `images`, `warnings` in PysternBlot's codes) — **shared-core candidate** (from PysternBlot `canvas.py`) |
 | `figures.py` | Figure editing without Qt: create/rename figures, panels from library images (copy of display settings), move/resize/delete, `FigureEditor` gestures with snapshot undo/redo |
 | `viewport.py` | Viewport = crop (pure geometry): uniform scale, zoom % (100 % = whole image fitted), pan, resize at constant scale, rotation about the crop centre, orientation mapping, where the image sits in its panel |
 | `layout.py` | Layout tools (pure): align, distribute, grid with gap, nudge, same size, align magnification (µm per page-mm), auto-layouts (split channels, montage, condition grid) with `lock_group` |
@@ -38,7 +39,8 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 | `storage.py` | `Workspace` (atomic saves; refuses read-only projects and newer on-disk formats; edit locks), import **by reference**, SHA-256, `check_image`, relink (single + drive-prefix), copy into project, annotations, thumbnails |
 | `paths.py` | `default_workspace()` (`~/.pycrograph`, `PYCROGRAPH_WORKSPACE`); standard library only |
 | `project_lock.py` | Advisory per-project edit lock `projects/<id>/.lock` (atomic create, token, stale takeover, local-time display) — **shared-core** (from PysternBlot) |
-| `plugin.py` | Pyblication plugin, protocol v1 (`describe`, `identify`, `open_project`); no Qt, read-only — **shared-core** (adapted from PysternBlot) |
+| `plugin.py` | Pyblication plugin, protocol v1 (`describe`, `identify`, `open_project`, `open_project_send`, `open_project_live`); no Qt, read-only — **shared-core** (adapted from PysternBlot) |
+| `live_link.py` | Live link protocol v1 without Qt: framing, requests, replies, events, `--canvas`, preview de-dup keys — **shared-core candidate** (from PysternBlot) |
 | `logchain.py` | Hash-chained log — **shared-core** (verbatim from PysternBlot) |
 | `jsonsafe.py` | Strict JSON — **shared-core** (verbatim) |
 | `integrity.py` | Integrity report (JSON + HTML, exports re-checked) — **shared-core** (adapted) |
@@ -48,12 +50,15 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 | `ui/figures_tab.py`, `ui/figure_canvas.py` | Figure selector, page canvas in mm at journal width, panel items (select, rubber band, move, resize handle), undo/redo, live-gesture commit, Preview · Info inspector |
 | `ui/archive_dialog.py` | Archive level and optional contents |
 | `ui/export_dialogs.py` | Consistency dialog (click selects panels; "Export anyway") and export settings dialog |
+| `ui/content_extent.py` | What Qt draws, measured: `scene_extents` (each panel plus its outside labels, from the same overlays as the canvas and the export), `measure(project, figure)` on an offscreen scene (the fit height's and scale's measurer), `label_overlaps` |
+| `ui/panel_handle.py` | Panel edge handles (right; bottom when fixed): 0.5 mm steps, live size tag, one commit on release — **shared-core candidate** (from PysternBlot) |
 | `ui/scene_builder.py` | Panel visual + overlay builder shared by canvas and export; `export_scene` (decorations off, native rasters) |
+| `ui/live_link.py` | `LiveLink`: local socket server and live preview (own renderer, capped rasters, atomic write) — **shared-core candidate** (from PysternBlot) |
 | `ui/replicate_dialog.py` | Replicate-inset dialog (targets, compatibility, mode, keep linked) |
 | `ui/insets_inspector.py` | Insets & Shapes tab: create inset, inset style and follow flags, shapes (draw, list, style, delete, copy/paste) |
 | `ui/labels_inspector.py` | Labels tab: labels, scale bar and border of all selected panels |
 | `ui/panel_overlays.py` | Labels, scale bar, border, inset rectangles / borders / numbers and shapes as vector child items of each panel (page mm), tagged by kind for the export; interactive inset rectangles and shapes |
-| `ui/page_setup.py` | Page setup dialog (preset, size, orientation, pages, background, grid, snap) |
+| `ui/page_setup.py` | Page setup dialog: Page (preset, or a Custom page size) and Panel (width: full page / publisher width / typed; height: fit / fixed), orientation, pages, background, grid, snap |
 | `ui/panel_inspector.py` | Preview tab: edits all selected panels with mixed states; viewport mini-view, zoom, rotation/flips, T/Z + max projection, channel controls by index, copy/paste rendering and viewport, image defaults, replace image |
 | `ui/info_tabs.py` | Preferences (editable journal presets, default preset) and About (Legal / Copyright & Credits / Repository, as in PysternBlot) |
 | `credits.py` | Authors, copyright line, third-party list, citation and DOI line from the bundled `CITATION.cff` (Home and About tabs) |
@@ -162,6 +167,29 @@ commit rebuilds the overlays).
 Tests: `tests/conftest.py` makes any unexpected modal dialog fail the test
 (offscreen, a dialog would block forever).
 
+### Canvas: page and panel
+
+The page (`PageSetup.page_mm`, the preset's width × maximum height) is a
+reference: the editor draws it as a white sheet, the panel
+(`PageSetup.size_mm`, what is exported) outlined on it, the rest shaded,
+dashed guides at the publisher's other widths, and the edge handles. These
+are built only when `FigureScene.editor` is set and the figure has one page;
+every one is a decoration that takes no mouse button (panning and the
+rubber band work over the sheet), and `export_scene` never builds them.
+Orientation turns only the panel.
+
+A **fit** panel (`height_mode == "fit"`, one portrait page) has its height
+set to the lowest panel or outside label. `FigureEditor` is Qt-free, so it
+takes a measurer (`ui/content_extent.measure`, the same overlays Qt draws;
+`canvas.estimated_extents` without Qt). The fit is applied inside each
+commit, undo and redo (same log batch, same undo step); `refit(note)` is a
+logged, non-undoable `figure.page.fit` for label text changed outside the
+editor (stains, tags, key-values, dataset rename / hide / membership; the
+plane-axis hook is defensive, since `set_plane_axis` refuses an image used
+in a figure, and calibration is read from the file, never edited) and
+before an export. Displaying or opening a figure never refits (fonts
+differ between computers).
+
 ## Export and provenance
 
 `ui/scene_builder.export_scene` builds the same scene as the canvas
@@ -175,6 +203,17 @@ pHYs + text chunks). Order: verify sources → write the sidecar
 (`provenance.py`) and hash it → write the file(s) embedding that hash →
 hash them → one log entry (`export.figure` / `export.sources`). The
 integrity report lists every logged export and re-hashes its files.
+
+Every figure export is staged: the files are written as `.part` and moved
+into place together (`_install`), after a last `before_replace` check (the
+edit lock; for Keep, the target). The PDF page is Qt's whole-point page
+(`ceil`); the scene is drawn 1:1 at the top, then every `/MediaBox` and
+`/TrimBox` is patched in place, same byte length, on a memory map of the
+`.part` file, to the exact panel size (`PdfPageBoxError` for anything Qt
+did not write: nothing installed, nothing logged). The SVG root
+`width`/`height` are rewritten exactly. A one-page export records
+`canvas.records()` in its log entry and sidecar (v3), with the consistency
+issues computed on the export scene's measured extents.
 
 ## Archives
 
@@ -240,16 +279,45 @@ in read-only mode. Releasing a lock removes the project folder with
 `os.rmdir` only, if nothing else is left in it. The lock is never read by
 the plugin or archived.
 
-**Send to Pyblication** (`--project`, `--figure`, `--export-to`; parsed in
+**Keep this version** (`--project`, `--figure`, `--export-to`; parsed in
 `main.check_send_args`, Qt-free; `app.apply_launch_options`):
-`FiguresTab.send_to_pyblication` runs the same `_run_export` as
-`export_figure`, with fixed PDF settings and `export.export_figure(...,
-staged=True, before_replace=…)`. Staged files `.<name>.part` are moved into
-place by `export._install`: fsync, re-check the target, back up, replace the
-sidecar and then the PDF, fsync the folder. A failure before or during the
+`FiguresTab.keep_version` writes the target figure (whichever is displayed)
+with fixed PDF settings through `export.export_figure(..., before_replace=…)`:
+refit, consistency check, then the write and its records, so the reply, the
+log entry and `identify()` carry the same `canvas`/`panel`. Staged files
+`.<name>.part` are moved into place by `export._install`: fsync, re-check the
+target (`KeepRefused`) and the edit lock (`EditLockLost`), back up, replace
+the sidecar and then the PDF, fsync the folder. A failure before or during the
 replaces restores both files. After both replaces, a failed folder fsync only
-warns. `export.is_previous_export` is the overwrite guard. The plugin's
-optional `open_project_send` launches it.
+warns. `export.is_previous_export` is the overwrite guard. Keep returns a
+`KeepResult` (ok only if the project was saved). The plugin's optional
+`open_project_send` launches it.
+
+**Live link** (`--preview-to`, `--link`, `--canvas`; PysternBlot's
+`docs/live-link-protocol.md`, implemented unchanged):
+
+- `live_link.py` (Qt-free, **shared-core candidate**): line framing (64 KiB),
+  `parse_request`, replies and events, `--canvas` parsing and resolution
+  against the built-in catalog (`requested_page`, `page_matches`), and
+  `render_key`/`image_key`, the preview's de-dup digests.
+- `main.check_live_options` (Qt-free) validates the options;
+  `app.apply_launch_options` opens the project, enables Keep, shows one
+  "Opened from Pyblication" dialog, asks the canvas question
+  (`MainWindow.offer_requested_canvas`: one `FigureEditor.set_page` gesture),
+  then `MainWindow.start_live_link`.
+- `ui/live_link.py` (`LiveLink`, **shared-core candidate**): a
+  `QLocalServer` (UserAccessOption; the name is probed first and a stale
+  socket removed), one client at a time, the `closing`/`read_only` events.
+  The preview is scheduled 500 ms after each successful `MainWindow.save()`,
+  measures the fit height on a copy (`canvas.apply_fit`), renders with its own
+  `PanelRenderer` (cache 32, rasters capped at the preset's dpi) through
+  `export_scene` and `export._pdf` to a `.part` file, then `os.replace`. A
+  socket `keep` calls `keep_version(interactive=False)`: the consistency
+  dialog opens window-modal without a nested loop; replies go out from
+  `on_done`. `busy` = a Keep in progress or `QApplication.activeModalWidget()`.
+- `selfcheck.py` checks QtNetwork (QLocalServer listen/close); the macOS and
+  Windows build workflows check that the bundle contains QtNetwork.
+- `tools/live_link_probe.py` (development only) stands in for Pyblication.
 
 `list_projects` also lists projects written by a newer Pycrograph, from
 their raw JSON (`needs_newer_app`); opening one is refused.

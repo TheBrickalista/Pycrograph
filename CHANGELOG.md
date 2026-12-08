@@ -7,6 +7,37 @@ All notable changes to Pycrograph are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Canvas: page and panel.** The figure editor shows the journal's page as a
+  white sheet, with the panel (the part that is exported) outlined on it, the
+  rest shaded, and dashed guides at the publisher's other widths. Drag the
+  panel's right edge (and its bottom edge when the height is fixed) to resize
+  it, in 0.5 mm steps; one logged change on release. No handles in read-only
+  or with several pages, and none of this reaches an export.
+- **Fit height** (`PageSetup.height_mode`: `fit` or `fixed`). A fit panel's
+  bottom follows the lowest panel or outside label, measured as Qt draws it
+  (stacked labels, long vertical labels): nothing drawn is cut. Its top and
+  left never move and the content is never moved. It is re-fitted at every
+  edit, undo and redo; after a change to stains, tags, key-values or dataset
+  names and membership (logged as `figure.page.fit`, not an undo step); and
+  before an export. Opening or showing a figure never writes.
+  Fit needs one portrait page; an empty figure takes the preset's maximum
+  height.
+- **Scale content to panel width** (*Size ▾*), also offered when a new panel
+  size would cut content: every panel is scaled by the largest factor at
+  which what is drawn fits (crops, text and line widths unchanged), one undo
+  step with the size change. When no factor fits, it says so; when outside
+  labels then overlap another panel, the status bar says which (nothing is
+  moved).
+- **Exact export size.** A PDF's MediaBox and TrimBox are the panel size to
+  the micrometre (Qt rounds to whole points: up to 0.1 mm off), on every page
+  and the info page; an SVG's width and height are exact. Content is drawn
+  1:1 (text at its point size, lines at their width).
+- **Canvas records.** A one-page export's `export.figure` log entry records
+  `canvas` (preset, page size), `panel` (width, height or fit height),
+  `images` (native pixels, effective ppi) and `warnings` (one per code:
+  `low_ppi`, `too_wide`, `too_tall`, `content_overflow`, `font_out_of_range`,
+  `line_too_thin`). The sidecar (version 3) has the same, the warnings as
+  `canvas_warnings`. The plugin's `identify()` passes them on.
 - Pyblication plugin (plugin protocol v1, `pycrograph.plugin`, entry point
   `pyblication.plugins`): Pyblication can tell which project and figure produced
   an exported file. It gets the project file, the provenance sidecar and the raw
@@ -23,22 +54,60 @@ All notable changes to Pycrograph are documented here. The format follows
   taken over turns read-only before its next save.
 - Projects saved by a newer Pycrograph are listed as "(needs a newer
   Pycrograph)"; opening one is refused.
-- **Send to Pyblication.** With `--project ID --figure FIGURE_ID --export-to
-  PATH.pdf` (as Pyblication's plugin launches it), a "Send to Pyblication"
+- **Keep this version.** With `--project ID --figure FIGURE_ID --export-to
+  PATH.pdf` (as Pyblication's plugin launches it), a "Keep this version"
   action in the toolbar and in the Figures tab writes that figure, and only
-  that one, as a one-page PDF with its provenance sidecar to PATH. It goes
-  through the read-only refusal, the consistency check and source
-  verification, and logs one `export.figure` entry naming the final files.
+  that one, whichever is displayed, as a one-page PDF with its provenance
+  sidecar to PATH. A fit height is re-fitted first, then the consistency
+  check, then the write: the log entry's records describe the file exactly. It
+  goes through the read-only refusal, the edit lock and source verification,
+  and logs one `export.figure` entry naming the final files.
   - Both files are written as hidden `.part` files, then moved into place
     together: the sidecar first, the PDF last. Any failure leaves both as they
     were and logs nothing.
   - It only replaces a file that was exported from the same project.
-  - Invalid options are explained once, and the app starts normally.
+  - Each Keep, from the button or requested by Pyblication, shows "✓ Kept
+    HH:MM:SS" next to the button for a few seconds, and "Kept HH:MM:SS ·
+    file · sha…" in the status bar until the next one.
+  - Invalid options are explained once ("Opened from Pyblication"), and the app
+    starts normally.
+- **Live link with Pyblication** (PysternBlot's live-link protocol v1,
+  unchanged). With `--preview-to PATH.pdf --link NAME [--canvas JSON]` as well:
+  - a **live preview** of that figure is written to PATH 500 ms after each
+    change (atomically; the export's layout and page box; rasters capped at the
+    preset's dpi, with its own cache; a fit height measured, never stored;
+    nothing logged; only when the figure or its images changed);
+  - a **local socket** answers `ping`, `status` (with `figure_id`,
+    `figure_name`) and `keep` (Keep this version; the only dialog is the
+    consistency check, which never blocks the link; `ok` only if the project
+    was saved; adds `sidecar_sha256`), and sends `closing` and `read_only`;
+  - a **`--canvas`** request (a catalog preset or a custom page, and the panel)
+    is offered once at launch: use it, use it and scale the content, or keep
+    the current size; one logged change, one undo step. One that cannot be
+    applied is reported in the status bar and in `canvas_request`.
 - Plugin: `open_project_send(project_id, project_path, export_to,
-  provenance)`, an optional extension of protocol 1. It launches Pycrograph
-  with `--export-to` and the figure from `provenance["figure"]["id"]`.
+  provenance)` and `open_project_live(..., preview_to=, link=, canvas=None)`
+  (`describe()["live_link"] == 1`), optional extensions of protocol 1. They
+  launch Pycrograph with `--export-to` and the figure from
+  `provenance["figure"]["id"]` (and the live options).
+- Selfcheck: QtNetwork (a local server listens and closes); the macOS and
+  Windows builds check that QtNetwork is bundled.
+- `tools/live_link_probe.py` (development only) stands in for Pyblication on a
+  synthetic project in a temporary workspace.
 
 ### Changed
+- New figures are fit to their content (landscape presets, i.e. slides, stay
+  fixed). Existing figures keep a fixed height, size and layout.
+- *Page setup* has a **Page** part (the preset, or a Custom page size) and a
+  **Panel** part (width: full page, one of the publisher's widths or typed;
+  height: fit or fixed). Custom no longer ties the page to the panel.
+- Every export is written to hidden `.part` files and moved into place, as
+  Keep this version is. The edit lock is checked before an export or archive
+  starts and again right before the files are replaced; a project taken over
+  meanwhile gets nothing written. If the save after an export fails, a dialog
+  says the file was written but not recorded.
+- The consistency check's "off page" uses the measured label extents on all
+  four sides when the editor or an export has them.
 - A save never overwrites a `project.json` written meanwhile by a newer
   Pycrograph, nor one it cannot read: its format is checked from the file
   (fully parsed when the version is not at the start), never guessed.
@@ -46,7 +115,10 @@ All notable changes to Pycrograph are documented here. The format follows
   `pycrograph.app.default_workspace` still works.
 
 ### Compatibility
-- Project format unchanged: 5. The `.lock` file is not project data: it is never
+- Project format 6 (`PageSetup.height_mode`). Format 5 projects are migrated on
+  load: every existing figure becomes `fixed`, so nothing moves or resizes.
+  Older Pycrograph versions refuse format 6 projects.
+- The `.lock` file is not project data: it is never
   archived and can be deleted when no Pycrograph is running.
 
 ## [0.2.2] - 2026-11-25

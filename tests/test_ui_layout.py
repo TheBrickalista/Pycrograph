@@ -88,9 +88,9 @@ def test_arrow_nudges_one_gesture(app, setup):
     key(view, Qt.Key_Down, Qt.ShiftModifier)
     assert len(w.project.operation_log) == n                # still one open gesture
     tab.flush()                                              # = 700 ms without a key
-    entries = w.project.operation_log[n:]
-    assert [e.target_id for e in entries] == [pa.id, pb.id]
-    assert all(e.operation == "figure.layout.nudge" for e in entries)
+    entries = [e for e in w.project.operation_log[n:] if e.target_type == "panel"]
+    assert [e.target_id for e in entries] == [pa.id, pb.id]      # (+ the fit height)
+    assert all(e.operation == "figure.layout.nudge" for e in w.project.operation_log[n:])
     assert pa.x_mm == pytest.approx(x0[pa.id] + 0.3) and pa.y_mm == pytest.approx(1.0)
     assert view.item_for(pa.id).pos().x() == pytest.approx(pa.x_mm)
 
@@ -320,7 +320,7 @@ def test_auto_layouts(app, setup, monkeypatch):
     view.select_ids([pb.id])
     n = len(w.project.operation_log)
     tab.layout_actions["split_channels"].trigger()
-    new = w.project.operation_log[n:]
+    new = [e for e in w.project.operation_log[n:] if e.target_type == "panel"]  # (+ fit height)
     assert [e.operation for e in new] == ["figure.layout.split_channels"] * 3
     assert set(view.selected_ids()) == {e.target_id for e in new}     # new panels selected
     tab.a_undo.trigger()
@@ -334,7 +334,7 @@ def test_auto_layouts(app, setup, monkeypatch):
     view.select_ids([pa.id, pb.id])
     n = len(w.project.operation_log)
     tab.condition_grid()
-    added = w.project.operation_log[n:]
+    added = [e for e in w.project.operation_log[n:] if e.target_type == "panel"]  # (+ fit)
     assert len(added) == 3 + 1                                # 2ch + merge, 1ch
     groups = {f.panel(e.target_id).lock_group for e in added}
     assert len(groups) == 1

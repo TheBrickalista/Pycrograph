@@ -104,6 +104,24 @@ def run_selfcheck(out: Optional[str] = None) -> int:
         assert QSvgGenerator().resolution() > 0, "QtSvg unusable"
         return f"PySide6 {qv}"
 
+    def qt_network() -> str:
+        # The live link with Pyblication (ui/live_link.py) listens on a
+        # QLocalServer: QtNetwork must be in the bundle and usable.
+        import uuid
+
+        from PySide6.QtNetwork import QLocalServer
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        server = QLocalServer()
+        server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+        name = f"pycrograph-selfcheck-{uuid.uuid4().hex[:12]}"
+        try:
+            assert server.listen(name), f"QLocalServer.listen failed: {server.errorString()}"
+        finally:
+            server.close()
+            QLocalServer.removeServer(name)
+        return "QLocalServer listen/close ok"
+
     def end_to_end() -> str:
         import numpy as np
         import tifffile
@@ -141,6 +159,7 @@ def run_selfcheck(out: Optional[str] = None) -> int:
     check("package metadata", metadata)
     check("bundled resources", resources)
     check("Qt", qt)
+    check("QtNetwork (live link)", qt_network)
     check("register → render → export", end_to_end)
     lines.append("selfcheck passed" if ok else "selfcheck FAILED")
     text = "\n".join(lines) + "\n"

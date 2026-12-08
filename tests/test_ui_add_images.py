@@ -127,7 +127,8 @@ def test_multi_select_and_datasets_one_gesture(setup, qtbot, monkeypatch):
     panels, dlg = run_modal(tab, interact, monkeypatch)
     assert dlg.result() == QDialog.Accepted
     assert [p.image_id for p in panels] == [ids["nuc"], ids["tl"], ids["z"]]
-    entries = [e for e in w.project.operation_log[n:] if e.operation == "figure.panel.add"]
+    entries = [e for e in w.project.operation_log[n:] if e.operation == "figure.panel.add"
+               and e.target_type == "panel"]              # (+ the fit height of the figure)
     assert [e.target_id for e in entries] == [p.id for p in panels]
     ed = tab.current_editor()
     assert ed.history.undo_label == "Add 3 panels"                  # one gesture
