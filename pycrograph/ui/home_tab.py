@@ -8,6 +8,7 @@
 """
 Home tab: logo, version, licence and big buttons to the main entry points
 (new / open project, import images, figures, import archive, about).
+An update-check banner can sit at the very top (set_banner, ui/update_banner.py).
 
 Layout after PysternBlot's home tab (``MainWindow._build_home_tab`` /
 ``_make_home_button``). It only emits intents; the main window acts.
@@ -20,6 +21,8 @@ palette the logo sits on a light rounded card.
 """
 
 from __future__ import annotations
+
+from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -122,6 +125,8 @@ class HomeTab(QScrollArea):
         root = QVBoxLayout(container)
         root.setContentsMargins(30, 30, 30, 30)
         root.setSpacing(14)
+        self._root = root
+        self.banner: Optional[QWidget] = None   # set_banner (update check)
         root.addStretch(1)
 
         # Logo (on a light card when the palette is dark).
@@ -194,6 +199,18 @@ class HomeTab(QScrollArea):
         return b
 
     # ------------------------------------------------------------- state
+    def set_banner(self, widget: Optional[QWidget]) -> None:
+        """Show `widget` at the very top (above the centred content),
+        replacing any previous banner; None removes it."""
+        if self.banner is not None:
+            self._root.removeWidget(self.banner)
+            self.banner.setParent(None)
+            self.banner.deleteLater()
+            self.banner = None
+        if widget is not None:
+            self._root.insertWidget(0, widget)
+            self.banner = widget
+
     def set_project_open(self, is_open: bool) -> None:
         """Import Images and Figures need an open project."""
         for b, tip in ((self.import_btn, "Register image files in the open project "

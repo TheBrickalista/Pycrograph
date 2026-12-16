@@ -216,7 +216,8 @@ def test_app_builds(name, asset):
     text = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
     assert f"Pycrograph-${{{{ steps.version.outputs.tag }}}}{asset}" in text
     assert "--copy-metadata pycrograph" in text and "pycrograph/resources" in text
-    assert "--selfcheck" in text and "--collect-data certifi" not in text   # offline: no TLS
+    # certifi's CA bundle for the opt-in update check (--selfcheck loads it, offline).
+    assert "--selfcheck" in text and "--collect-data certifi" in text
     # App icon (.icns / .ico) from the PG mark, never the logo with its wordmark.
     assert "pycrograph/resources/pycrograph_icon.png" in text
     assert "pycrograph_logo.png" not in text

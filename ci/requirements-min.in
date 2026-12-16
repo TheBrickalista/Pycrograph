@@ -6,7 +6,7 @@
 # the suite needs, at the dev-extra floors.
 #
 # Regenerate the hashed lock with:
-#   uv pip compile ci/requirements-min.in --generate-hashes --universal --python-version 3.11 -o ci/requirements-min.txt
+#   uv pip compile --no-config ci/requirements-min.in --generate-hashes --universal --python-version 3.11 -o ci/requirements-min.txt
 
 # --- Runtime floors (== pyproject.toml) ---
 PySide6==6.11.2
@@ -14,6 +14,7 @@ pydantic==2.6
 numpy==1.24
 Pillow==13.0.0
 tifffile==2023.1.23
+certifi==2026.10.19
 
 # --- Test tooling ---
 pytest==9.0.3

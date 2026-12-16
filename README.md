@@ -36,7 +36,9 @@ from raw data with recorded display settings — without a server.
 - **Figures only.** No segmentation, measurements or intensity statistics.
 - **Raw pixels are never modified.** Levels, gamma, LUTs, rotation and flips
   are display settings re-applied at every render.
-- **Local only.** No server, no database, no network.
+- **Local only.** No server, no database. The only network access is the opt-in update check
+  (asked once at first launch, off unless you say yes): one request to
+  GitHub, nothing about you or your images is sent.
 - **Provenance as in PysternBlot.** SHA-256 of every source file, hash-chained
   operation log, integrity report; 8-bit sources flagged, JPEG rejected,
   non-linear gamma flagged.

@@ -23,6 +23,14 @@ or installation holds it, the user chooses: open read-only (default), open
 anyway, or cancel. A read-only window never saves (so no log entry reaches
 disk), imports or exports; save() is the single gate, and it also notices
 when another window took the lock over (the window then turns read-only).
+
+Update check (opt-in; Pycrograph's only network access, update_check.py):
+asked once at first launch (maybe_prompt_and_check_updates, called by
+app.run), choice in QSettings (update_prefs.py). One check at a time, in the
+window's own one-thread pool; the running worker is kept referenced until it
+reports. Results go to a banner at the top of Home (update_banner.py) or, for
+"Check for updates now", a dialog; a result arriving after the window was
+closed is ignored.
 """
 
 from __future__ import annotations
@@ -31,7 +39,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QFrame, QGraphicsPixmapItem, QGraphicsScene,
@@ -59,12 +67,15 @@ from ..storage import (
     sha256_file, write_thumbnail,
 )
 from ..ui_text import plural
+from ..update_check import OUTCOME_UP_TO_DATE, OUTCOME_UPDATE_AVAILABLE, should_show_auto_failure
+from . import update_banner, update_prefs
 from .channel_controls import ChannelControls
 from .figures_tab import FiguresTab
 from .home_tab import HomeTab
 from .projects_tab import ProjectsTab
 from .info_tabs import AboutTab, PreferencesTab
 from .library_panel import LibraryPanel
+from .update_worker import UpdateCheckWorker
 from .workers import HashQueue
 from .zoomable_graphics_view import ZoomableGraphicsView
 
@@ -128,6 +139,14 @@ class MainWindow(QMainWindow):
         self.keep_status_label: Optional[QLabel] = None
         self.live_link_label: Optional[QLabel] = None
         self.prefs = load_preferences(self.ws.root)
+        # Update check: own pool (one thread), the running worker kept
+        # referenced until it reports, whether it was "Check now", and
+        # closeEvent's flag (a late result is ignored).
+        self._update_pool = QThreadPool(self)
+        self._update_pool.setMaxThreadCount(1)
+        self._update_workers: set[UpdateCheckWorker] = set()
+        self._update_manual = False
+        self._closed = False
         self._build_ui()
         self._build_toolbar()
         self.statusBar().showMessage(f"Pycrograph {__version__} — workspace {self.ws.root}")
@@ -191,6 +210,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.figures_tab, "Figures")
 
         self.preferences_tab = PreferencesTab(self.prefs, save=self.save_prefs)
+        self.preferences_tab.set_update_check(update_prefs.update_check_enabled())
+        self.preferences_tab.update_check_toggled.connect(self._on_update_check_toggled)
+        self.preferences_tab.check_now_requested.connect(
+            lambda: self.start_update_check(manual=True))
         self.tabs.addTab(self.preferences_tab, "Preferences")
         self.about_tab = AboutTab()
         self.tabs.addTab(self.about_tab, "About")
@@ -1580,8 +1603,79 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         self.tabs.setCurrentWidget(self.about_tab)
 
+    # ============================================================ update check
+    # macOS ignores a message box's window title: the question is its text.
+    UPDATE_QUESTION_TITLE = "Check for updates?"
+    UPDATE_QUESTION = "Check GitHub for a new version of Pycrograph when it starts?"
+    UPDATE_QUESTION_INFO = ("This is Pycrograph's only network access: one request to GitHub "
+                            "at startup. Nothing about you or your images is sent. You can "
+                            "change this later in Preferences.")
+
+    def maybe_prompt_and_check_updates(self) -> None:
+        """At startup (app.run): ask once, default No (closing the box or
+        Esc is No, and counts as answered); then check if enabled."""
+        if not update_prefs.has_been_prompted():
+            update_prefs.set_update_check_enabled(self._ask_update_check())
+            update_prefs.set_prompted(True)
+        enabled = update_prefs.update_check_enabled()
+        self.preferences_tab.set_update_check(enabled)
+        if enabled:
+            self.start_update_check(manual=False)
+
+    def _ask_update_check(self) -> bool:
+        box = QMessageBox(QMessageBox.Question, self.UPDATE_QUESTION_TITLE, self.UPDATE_QUESTION,
+                          QMessageBox.Yes | QMessageBox.No, self)
+        box.setInformativeText(self.UPDATE_QUESTION_INFO)
+        box.setDefaultButton(QMessageBox.No)
+        return box.exec() == QMessageBox.Yes
+
+    def _on_update_check_toggled(self, enabled: bool) -> None:
+        update_prefs.set_update_check_enabled(enabled)
+        update_prefs.set_prompted(True)
+
+    def update_check_running(self) -> bool:
+        return bool(self._update_workers)
+
+    def start_update_check(self, manual: bool) -> bool:
+        """Start a check in the background (False, ignored, if one is
+        already running). "Check now" runs even with the startup check off."""
+        if self._update_workers or self._closed:
+            return False
+        worker = UpdateCheckWorker(enabled=True)
+        worker.signals.finished.connect(self._on_update_result)
+        self._update_workers.add(worker)
+        self._update_manual = manual
+        self.preferences_tab.set_update_checking(True)
+        self._update_pool.start(worker)
+        return True
+
+    def _on_update_result(self, result) -> None:
+        # Startup check: silent when up to date, offline or rate-limited;
+        # other failures get a small banner. Check now: a dialog, or the
+        # update banner on Home.
+        self._update_workers.clear()                  # one check at a time
+        self.preferences_tab.set_update_checking(False)
+        if self._closed or result is None:
+            return
+        manual = self._update_manual
+        if result.outcome == OUTCOME_UPDATE_AVAILABLE:
+            self.home.set_banner(update_banner.update_banner(result, self.dismiss_update_banner))
+            if manual:
+                self.tabs.setCurrentWidget(self.home)
+        elif manual and result.outcome == OUTCOME_UP_TO_DATE:
+            QMessageBox.information(self, "Up to date",
+                                    f"Pycrograph {result.current} is the newest version.")
+        elif manual:
+            update_banner.show_failure_dialog(self, result)
+        elif should_show_auto_failure(result):
+            self.home.set_banner(update_banner.failure_banner(result, self.dismiss_update_banner))
+
+    def dismiss_update_banner(self) -> None:
+        self.home.set_banner(None)
+
     # ============================================================ closing
     def closeEvent(self, event) -> None:
+        self._closed = True                 # a late update-check result is ignored
         self.flush_pending()
         self.figures_tab.flush()
         if self.live_link is not None:

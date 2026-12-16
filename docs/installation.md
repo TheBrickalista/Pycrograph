@@ -33,7 +33,8 @@ run ("Windows protected your PC"): click **More info → Run anyway**.
 ### Checking a download
 
 Every release build runs `--selfcheck` on the exact file you download
-(rendering and export of a synthetic image, no network). You can run it too:
+(rendering and export of a synthetic image, and the certificate bundle the
+update check uses, loaded without connecting). You can run it too:
 
 ```bash
 /Applications/Pycrograph.app/Contents/MacOS/Pycrograph --selfcheck
@@ -59,6 +60,37 @@ Betas are not uploaded to PyPI. From the first stable release on:
 python -m pip install pycrograph
 pycrograph
 ```
+
+## Updates
+
+At first launch Pycrograph asks whether it may check GitHub for a new version
+when it starts. The answer is **No** unless you click **Yes** (closing the box
+is also No), and it is asked only once. Change it at any time in
+{doc}`guide/preferences` › *Software updates*, which also has **Check for
+updates now**.
+
+This is Pycrograph's only network access: one HTTPS request to GitHub's
+releases API for this repository, verified with the certifi certificate
+bundle. Nothing about you, your projects or your images is sent.
+
+While Pycrograph is in beta (0.x), pre-releases count as new versions. From
+1.0, a stable installation is only told about stable releases (a pre-release
+installation still sees pre-releases).
+
+When a new version exists, a banner at the top of {doc}`guide/home` says which
+one and how to get it:
+
+| Installed as | The banner says |
+|---|---|
+| App from a GitHub release asset | Download the new version from the Releases page. |
+| Git clone (Option 2) | `git fetch --tags && git checkout <tag>`, in your clone |
+| Other pip installation | `pip install -U pycrograph`, with `--pre` only when the new version is itself an a/b/rc version (such as `1.1.0rc1`); a release GitHub merely marks *Pre-release* gets no `--pre` |
+
+**Release notes** opens the
+[Releases page](https://github.com/TheBrickalista/Pycrograph/releases). At
+startup the check stays silent when you are up to date, offline, or GitHub is
+limiting requests; other problems show a small banner with **Details**. A check
+that failed never says you are up to date.
 
 ## Where your data lives
 

@@ -9,7 +9,9 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 - **Figures only, no analysis.** No segmentation, measurements or ROI statistics.
 - **Display-only transforms.** Raw pixels are never modified; everything is
   re-rendered from the raw file + saved settings.
-- **Local only.** No server, no database, no network.
+- **Local only.** No server, no database. The only network access is the opt-in update check
+  (`update_check.py`, off until the user says yes); no other module opens a
+  URL (`tests/test_update_check.py` checks).
 - **Lazy loading.** Target machine: M1, 8 GB RAM; a time-lapse can be
   ~1.1 GB. A reader returns one plane at a time (memory-map or per-page read).
 
@@ -31,7 +33,8 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 | `provenance.py` | Export sidecar (pure): per panel source + hash, crop as rendered, orientation, channels, flags, resolved labels, scale-bar basis, insets, shapes |
 | `insets.py` | Dynamic insets (pure): create (2× magnification, placement), rectangle on the parent derived from the inset's crop, edit it back, follow-parent sync, links on copy/paste; replication (compatibility, stage positions, region / size links; `sync_group` keeps a linked group one inset repeated, `group_invariant_issues` checks it) |
 | `labels.py` | Label tokens resolved at render time ([channels], [time…], [z…], [zoom], [image], [dataset], [tags], [kv:Key]); unresolved → "?" + reported |
-| `selfcheck.py` | `--selfcheck`: offline check of an installed / packaged app (metadata, resources, Qt plugins, render + export), run by the release builds |
+| `selfcheck.py` | `--selfcheck`: offline check of an installed / packaged app (metadata, resources, Qt plugins, certifi's CA bundle loaded without connecting, render + export), run by the release builds |
+| `update_check.py` | Opt-in update check, the only network access (no Qt): GitHub `/releases?per_page=10`, version parser, pre-release rule, install type and instruction, failure categories — **shared-core candidate** (from PysternBlot, adapted) |
 | `scalebar.py` | Scale bar length on the page from the calibration and the viewport scale; reason when unavailable; non-isotropic pixels |
 | `render.py` | `PanelRenderer`: raw plane(s) or max projection → crop by array slicing → `render_composite` → orientation; LRU cache keyed by source hash + settings |
 | `readers/` | `ImageSource` interface (T, Z, C, Y, X; lazy `get_plane`); `open_image_ref` (original or light-archive extract, `extract.py`). `tiff.py`: plain TIFF, MetaMorph TIFF (XML), MetaMorph STK (UIC tags), T vs Z of a generic plane axis. `metamorph.py`: metadata parsing |
@@ -44,8 +47,9 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 | `logchain.py` | Hash-chained log — **shared-core** (verbatim from PysternBlot) |
 | `jsonsafe.py` | Strict JSON — **shared-core** (verbatim) |
 | `integrity.py` | Integrity report (JSON + HTML, exports re-checked) — **shared-core** (adapted) |
-| `ui/main_window.py` | Tabs Home · Projects · Library · Figures · Preferences · About (opens on Home). Library tab = tree (left) · viewer (centre) · inspector (right); gesture commit; edit lock and read-only mode (`save()` is the single gate) |
-| `ui/home_tab.py` | Start page (PysternBlot style): logo, version, licence, big buttons to the entry points; emits intents only |
+| `ui/main_window.py` | Tabs Home · Projects · Library · Figures · Preferences · About (opens on Home). Library tab = tree (left) · viewer (centre) · inspector (right); gesture commit; edit lock and read-only mode (`save()` is the single gate); update check (first-launch question, one check at a time) |
+| `ui/home_tab.py` | Start page (PysternBlot style): logo, version, licence, big buttons to the entry points; emits intents only. `set_banner` (update check) |
+| `ui/update_prefs.py`, `ui/update_worker.py`, `ui/update_banner.py` | Update check: the choice in QSettings (`updates/prompted`, `updates/check_enabled`), the background `QRunnable`, the Home banners and failure dialog — **shared-core candidates** (from PysternBlot) |
 | `ui/projects_tab.py` | Project list (new / open / archive / restore), figures of the open project |
 | `ui/figures_tab.py`, `ui/figure_canvas.py` | Figure selector, page canvas in mm at journal width, panel items (select, rubber band, move, resize handle), undo/redo, live-gesture commit, Preview · Info inspector |
 | `ui/archive_dialog.py` | Archive level and optional contents |
@@ -60,7 +64,7 @@ hash-chained operation log, and a PySide6 `QGraphicsView` UI.
 | `ui/panel_overlays.py` | Labels, scale bar, border, inset rectangles / borders / numbers and shapes as vector child items of each panel (page mm), tagged by kind for the export; interactive inset rectangles and shapes |
 | `ui/page_setup.py` | Page setup dialog: Page (preset, or a Custom page size) and Panel (width: full page / publisher width / typed; height: fit / fixed), orientation, pages, background, grid, snap |
 | `ui/panel_inspector.py` | Preview tab: edits all selected panels with mixed states; viewport mini-view, zoom, rotation/flips, T/Z + max projection, channel controls by index, copy/paste rendering and viewport, image defaults, replace image |
-| `ui/info_tabs.py` | Preferences (editable journal presets, default preset) and About (Legal / Copyright & Credits / Repository, as in PysternBlot) |
+| `ui/info_tabs.py` | Preferences (editable journal presets, default preset, Software updates box) and About (Legal / Copyright & Credits / Repository, as in PysternBlot) |
 | `credits.py` | Authors, copyright line, third-party list, citation and DOI line from the bundled `CITATION.cff` (Home and About tabs) |
 | `ui/library_panel.py` | Virtual tree, search/rating filter, metadata, tags / rating / key–values |
 | `ui/channel_controls.py` | One channel: visibility, LUT, histogram gates, Black/White, gamma, invert, saturation; mixed state for multi-panel editing |
@@ -325,6 +329,40 @@ their raw JSON (`needs_newer_app`); opening one is refused.
 schema per `PROJECT_FORMAT_VERSION`, so a schema change without a version
 bump (and migration) fails.
 
+## Update check
+
+The only network access, opt-in. At first launch (`app.run`, once the event
+loop runs and only for a visible window) the user is asked once, default No;
+closing the box is No. The choice is in QSettings, not in `preferences.json`
+(it belongs to the installation, not to a workspace). Preferences › Software
+updates changes it and has *Check for updates now*.
+
+`update_check.py` makes one HTTPS GET to
+`api.github.com/repos/TheBrickalista/Pycrograph/releases?per_page=10`
+(`/releases/latest` ignores GitHub pre-releases, and every release so far is
+one), verified against certifi's CA bundle (system trust store if certifi is
+missing), 3 s timeout, reply capped at 1 MB. Drafts and tags that do not match
+`v?N(.N)*((a|b|rc)N)?` exactly are skipped; the highest version wins (1.0 ==
+1.0.0; a < b < rc < final). Pre-releases (GitHub's flag, a missing flag, or an
+a/b/rc version) count while the installed version is below 1.0 or is itself
+a pre-release. The instruction depends on the install: frozen app (Releases
+page), git clone (`git fetch --tags && git checkout <tag>`) or pip
+(`pip install -U pycrograph`, `--pre` for a pre-release).
+
+Failures are classified (tls_certificate, network, http, bad_response,
+unexpected) and never reported as up to date. The startup check is silent
+when up to date, offline or rate-limited (HTTP 403 / 429); other failures get
+a small banner with Details. A manual check answers with a dialog, or the
+update banner (and switches to Home). The banner's *Release notes* opens
+`RELEASES_PAGE_URL`, a constant, never a URL from the reply.
+
+The check runs in a `QRunnable` on the window's own one-thread pool, one at a
+time; the worker is kept referenced until it reports, and a result arriving
+after the window closed is ignored. `PYCROGRAPH_FAKE_VERSION` overrides the
+installed version for the check only (testing). The release builds bundle
+certifi's data (`--collect-data certifi`); `--selfcheck` loads it without
+connecting.
+
 ## Release pipeline
 
 Mirrors PysternBlot (files marked shared-core). `publish.yml` runs on a
@@ -339,7 +377,7 @@ Windows version resource. Both builds regenerate
 `resources/THIRD_PARTY_NOTICES.txt` from their locked environment
 (`scripts/make_third_party_notices.py`) before PyInstaller, bundle
 `pycrograph/resources` (logo, icon, `LICENSE.txt`, notices, `CITATION.cff`)
-and run `--selfcheck` on the artifact, which checks those files.
+and certifi's CA bundle (`--collect-data certifi`), and run `--selfcheck` on the artifact, which checks those files.
 `tests/test_workflows_hardening.py` guards permissions, pinned actions and
 runners, credentials, event data in shell, and the release gating.
 

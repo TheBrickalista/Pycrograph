@@ -7,7 +7,7 @@
 
 """Preferences tab (journal page presets: the read-only catalog plus the
 user's own, editable; default preset for new figures, chosen by Publisher ▾
-then Size ▾) and About tab (Legal / Copyright & Credits / Repository, as in
+then Size ▾; Software updates: the opt-in update check) and About tab (Legal / Copyright & Credits / Repository, as in
 PysternBlot)."""
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from __future__ import annotations
 import html
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QFontDatabase, QFontInfo, QTextCursor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QHBoxLayout, QHeaderView, QLabel,
+    QAbstractItemView, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
     QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -43,7 +43,14 @@ class PreferencesTab(QWidget):
     """Edits Preferences in place and calls `save` after every valid change
     (preferences are app settings, not project data: not logged). Built-in
     presets come from the journal catalog and are read-only here: Duplicate
-    one to adapt it."""
+    one to adapt it.
+
+    The Software updates box only emits intents (the main window stores the
+    choice in QSettings and runs the check): update_check_toggled(bool) and
+    check_now_requested."""
+
+    update_check_toggled = Signal(bool)
+    check_now_requested = Signal()
 
     def __init__(self, prefs: Optional[Preferences] = None,
                  save: Optional[Callable[[], None]] = None, parent=None):
@@ -99,7 +106,47 @@ class PreferencesTab(QWidget):
         note.setWordWrap(True)
         note.setStyleSheet("color: #6b7280;")
         lay.addWidget(note)
+        lay.addWidget(self._build_updates_box())
         self.reload()
+
+    def _build_updates_box(self) -> QFrame:
+        box = QFrame()
+        box.setFrameShape(QFrame.StyledPanel)
+        v = QVBoxLayout(box)
+        v.setContentsMargins(10, 10, 10, 10)
+        title = QLabel("Software updates")
+        title.setStyleSheet("font-weight: 600;")
+        v.addWidget(title)
+        self.update_check_cb = QCheckBox("Check GitHub for a new version at startup")
+        self.update_check_cb.toggled.connect(self.update_check_toggled)
+        v.addWidget(self.update_check_cb)
+        row = QHBoxLayout()
+        self.update_check_now_btn = QPushButton("Check for updates now")
+        self.update_check_now_btn.clicked.connect(lambda _checked=False: self.check_now_requested.emit())
+        row.addWidget(self.update_check_now_btn)
+        self.update_status = QLabel("")
+        self.update_status.setStyleSheet("color: #6b7280;")
+        row.addWidget(self.update_status)
+        row.addStretch(1)
+        v.addLayout(row)
+        hint = QLabel("Pycrograph's only network access: one request to GitHub "
+                      "(github.com/TheBrickalista/Pycrograph releases). Nothing about you or "
+                      "your images is sent. A new version is shown at the top of Home.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #6b7280;")
+        v.addWidget(hint)
+        return box
+
+    def set_update_check(self, enabled: bool) -> None:
+        """Show the stored choice (no update_check_toggled)."""
+        self.update_check_cb.blockSignals(True)
+        self.update_check_cb.setChecked(enabled)
+        self.update_check_cb.blockSignals(False)
+
+    def set_update_checking(self, running: bool) -> None:
+        """One check at a time: Check now is disabled while one runs."""
+        self.update_check_now_btn.setEnabled(not running)
+        self.update_status.setText("Checking…" if running else "")
 
     def reload(self) -> None:
         self._loading = True

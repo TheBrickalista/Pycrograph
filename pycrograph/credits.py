@@ -47,6 +47,7 @@ THIRD_PARTY = (
     ("annotated-types", "MIT", ("annotated-types",)),
     ("typing-extensions", "PSF-2.0", ("typing-extensions",)),
     ("typing-inspection", "MIT", ("typing-inspection",)),
+    ("certifi (CA bundle for the update check)", "MPL-2.0", ("certifi",)),
 )
 
 

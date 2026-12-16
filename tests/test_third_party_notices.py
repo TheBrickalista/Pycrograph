@@ -39,7 +39,7 @@ def sections():
 
 def test_runtime_closure_from_lock(runtime):
     assert {"pyside6", "numpy", "pillow", "pydantic", "pydantic-core", "tifffile",
-            "annotated-types", "typing-extensions"} <= set(runtime)
+            "annotated-types", "typing-extensions", "certifi"} <= set(runtime)
     assert not {"pytest", "pyinstaller", "pyflakes", "twine", "pyyaml"} & set(runtime)   # extras
 
 

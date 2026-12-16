@@ -10,11 +10,14 @@
 installed or PyInstaller-packaged app, run by the release builds on the
 artifact users download (build-macos.yml, build-windows.yml).
 
-PysternBlot's selfcheck tests its update check (TLS to GitHub). Pycrograph
-is local only (no network), so this one exercises what a broken bundle
-would break: package metadata (``--copy-metadata``), bundled resources,
-the Qt plugins used (PNG writer, PDF writer, SVG module), and an end-to-end
-register -> render -> export of a synthetic image in a temporary workspace.
+PysternBlot's selfcheck tests its update check (TLS to GitHub). Pycrograph's
+only network access is the opt-in update check (update_check.py), and this
+selfcheck stays offline: it exercises what a broken bundle would break:
+package metadata (``--copy-metadata``), bundled resources, the Qt plugins
+used (PNG writer, PDF writer, SVG module), certifi's CA bundle
+(``--collect-data certifi``: it exists and loads into an SSL context, no
+connection), and an end-to-end register -> render -> export of a synthetic
+image in a temporary workspace.
 
 Exit code 0 = passed, 1 = failed. The report is printed and, with
 ``--selfcheck-out``, written to FILE (GUI builds have no console).
@@ -122,6 +125,20 @@ def run_selfcheck(out: Optional[str] = None) -> int:
             QLocalServer.removeServer(name)
         return "QLocalServer listen/close ok"
 
+    def ca_bundle() -> str:
+        # The update check verifies GitHub against certifi's bundle; it must
+        # be in the app (no system-store fallback here). Loaded, never used:
+        # no connection.
+        import ssl
+
+        import certifi
+        path = Path(certifi.where())
+        assert path.is_file(), f"certifi CA bundle missing: {path}"
+        ctx = ssl.create_default_context(cafile=str(path))
+        n = ctx.cert_store_stats()["x509_ca"]
+        assert n >= 50, f"certifi CA bundle has only {n} CA certificates"
+        return f"certifi {certifi.__version__}, {n} CA certificates loaded (no connection)"
+
     def end_to_end() -> str:
         import numpy as np
         import tifffile
@@ -160,6 +177,7 @@ def run_selfcheck(out: Optional[str] = None) -> int:
     check("bundled resources", resources)
     check("Qt", qt)
     check("QtNetwork (live link)", qt_network)
+    check("CA bundle (update check)", ca_bundle)
     check("register → render → export", end_to_end)
     lines.append("selfcheck passed" if ok else "selfcheck FAILED")
     text = "\n".join(lines) + "\n"

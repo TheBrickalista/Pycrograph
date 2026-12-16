@@ -94,8 +94,28 @@ All notable changes to Pycrograph are documented here. The format follows
   Windows builds check that QtNetwork is bundled.
 - `tools/live_link_probe.py` (development only) stands in for Pyblication on a
   synthetic project in a temporary workspace.
+- **Opt-in update check** (from PysternBlot, adapted), Pycrograph's only
+  network access. Asked once at first launch, default No (closing the box is
+  No); the choice is kept in the user's settings, not in the workspace.
+  *Preferences › Software updates* turns it on or off and has **Check for
+  updates now**. One HTTPS request to GitHub's releases list, verified with
+  certifi's CA bundle, 3 s timeout, reply capped at 1 MB; nothing about the
+  user is sent. Pre-releases count while the installed version is below 1.0
+  or is a pre-release. A new version is shown in a banner at the top of Home
+  with the instruction for the installation (app, pip, git clone) and
+  **Release notes** (always the Releases page). The startup check is silent
+  when up to date, offline or rate-limited; other failures get a small banner
+  with Details. A failed check is never reported as up to date. One check at
+  a time; a result arriving after the window closed is ignored.
+  `PYCROGRAPH_FAKE_VERSION` overrides the version for the check only.
+- Selfcheck: certifi's CA bundle exists and loads into an SSL context (no
+  connection).
 
 ### Changed
+- New runtime dependency **certifi** (≥ 2026.10.19, MPL-2.0), bundled in the
+  apps (`--collect-data certifi`) and listed in the third-party notices.
+- "Local only" now reads: no server, no database; the only network access is
+  the opt-in update check.
 - New figures are fit to their content (landscape presets, i.e. slides, stay
   fixed). Existing figures keep a fixed height, size and layout.
 - *Page setup* has a **Page** part (the preset, or a Custom page size) and a

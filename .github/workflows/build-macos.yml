@@ -101,6 +101,7 @@ jobs:
             --icon "build/pycrograph.icns" \
             --add-data "pycrograph/resources:pycrograph/resources" \
             --copy-metadata pycrograph \
+            --collect-data certifi \
             --osx-bundle-identifier "io.github.thebrickalista.pycrograph" \
             launcher.py
 
