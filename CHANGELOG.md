@@ -6,6 +6,16 @@ All notable changes to Pycrograph are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
+Fourth beta, and the first on PyPI (`pip install pycrograph`). The figure
+editor shows the journal page with the exported panel on it, fits the panel
+height to its content and exports at the exact panel size. Pycrograph works
+with Pyblication (plugin, edit locks, *Keep this version*, live link). An
+opt-in update check, asked once at first launch, is its only network access.
+Projects are saved in format 6: **a project saved by 0.3.0 can no longer be
+opened by 0.2.x.**
+
 ### Added
 - **Canvas: page and panel.** The figure editor shows the journal's page as a
   white sheet, with the panel (the part that is exported) outlined on it, the
@@ -94,8 +104,28 @@ All notable changes to Pycrograph are documented here. The format follows
   Windows builds check that QtNetwork is bundled.
 - `tools/live_link_probe.py` (development only) stands in for Pyblication on a
   synthetic project in a temporary workspace.
+- **Opt-in update check** (from PysternBlot, adapted), Pycrograph's only
+  network access. Asked once at first launch, default No (closing the box is
+  No); the choice is kept in the user's settings, not in the workspace.
+  *Preferences › Software updates* turns it on or off and has **Check for
+  updates now**. One HTTPS request to GitHub's releases list, verified with
+  certifi's CA bundle, 3 s timeout, reply capped at 1 MB; nothing about the
+  user is sent. GitHub pre-releases (a/b/rc test builds) are offered only to
+  an installed pre-release. A new version is shown in a banner at the top of Home
+  with the instruction for the installation (app, pip, git clone) and
+  **Release notes** (always the Releases page). The startup check is silent
+  when up to date, offline or rate-limited; other failures get a small banner
+  with Details. A failed check is never reported as up to date. One check at
+  a time; a result arriving after the window closed is ignored.
+  `PYCROGRAPH_FAKE_VERSION` overrides the version for the check only.
+- Selfcheck: certifi's CA bundle exists and loads into an SSL context (no
+  connection).
 
 ### Changed
+- New runtime dependency **certifi** (≥ 2026.10.19, MPL-2.0), bundled in the
+  apps (`--collect-data certifi`) and listed in the third-party notices.
+- "Local only" now reads: no server, no database; the only network access is
+  the opt-in update check.
 - New figures are fit to their content (landscape presets, i.e. slides, stay
   fixed). Existing figures keep a fixed height, size and layout.
 - *Page setup* has a **Page** part (the preset, or a Custom page size) and a
@@ -117,7 +147,12 @@ All notable changes to Pycrograph are documented here. The format follows
 ### Compatibility
 - Project format 6 (`PageSetup.height_mode`). Format 5 projects are migrated on
   load: every existing figure becomes `fixed`, so nothing moves or resizes.
-  Older Pycrograph versions refuse format 6 projects.
+  Older Pycrograph versions (0.2.x) refuse format 6 projects.
+- First network access: the opt-in update check (off unless the user says yes
+  at first launch; one request to GitHub, nothing about the user is sent).
+- Now on PyPI (`pip install pycrograph`), still a beta. From 0.3.0 every 0.x
+  beta is a normal GitHub release, also on PyPI and Zenodo; only a/b/rc test
+  builds are GitHub pre-releases, and they are not uploaded to PyPI.
 - The `.lock` file is not project data: it is never
   archived and can be deleted when no Pycrograph is running.
 

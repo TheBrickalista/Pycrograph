@@ -27,10 +27,14 @@ def run(argv: list[str] | None = None, project_id: Optional[str] = None,
     export_to and figure_id (--export-to, --figure) Keep this version is
     offered; send_error says why those options were ignored. live: the
     live-link options main.check_live_options returns (preview_to, link,
-    canvas, launch_error, canvas_error)."""
+    canvas, launch_error, canvas_error).
+
+    Once the event loop runs, the opt-in update check: asked at first
+    launch, then run if enabled (never for a window already closed)."""
     app = QApplication.instance() or QApplication(argv or [])
     app.setOrganizationName("IRCAN")
     app.setApplicationName("Pycrograph")
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from .selfcheck import icon_path
     if icon_path().is_file():
@@ -40,6 +44,7 @@ def run(argv: list[str] | None = None, project_id: Optional[str] = None,
     win = MainWindow(ws, auto_open=not project_id)
     win.show()
     apply_launch_options(win, project_id, export_to, figure_id, send_error, **live)
+    QTimer.singleShot(0, win, lambda: win.isVisible() and win.maybe_prompt_and_check_updates())
     return app.exec()
 
 

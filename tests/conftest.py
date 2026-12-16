@@ -55,6 +55,27 @@ def workspace(tmp_path: Path):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_qsettings(tmp_path):
+    """QSettings in this test's tmp_path, never the user's real settings
+    (IniFormat for both scopes, so no machine-wide file is read either).
+    The first-launch update question counts as answered (prompted=True,
+    check off): a modal question would hang the suite (tests that call
+    app.run). The update UI tests clear it to start as a fresh install."""
+    try:
+        from PySide6.QtCore import QCoreApplication, QSettings
+    except ImportError:                                   # pragma: no cover
+        yield
+        return
+    QCoreApplication.setOrganizationName("IRCAN")        # as app.run
+    QCoreApplication.setApplicationName("Pycrograph")
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+    for scope in (QSettings.UserScope, QSettings.SystemScope):
+        QSettings.setPath(QSettings.IniFormat, scope, str(tmp_path / "qsettings" / scope.name))
+    QSettings().setValue("updates/prompted", True)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_modal_dialogs(monkeypatch):
     """A modal dialog in an offscreen test blocks forever: make any
     unexpected one fail at once instead. Tests that expect a dialog patch it

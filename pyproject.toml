@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pycrograph"
-version = "0.2.2"
+version = "0.3.0"
 description = "Non-destructive, provenance-tracked figure builder for fluorescence microscopy images (GPLv3)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -45,6 +45,7 @@ dependencies = [
   "numpy>=1.24",
   "Pillow>=13.0.0",
   "tifffile>=2023.1.23",
+  "certifi>=2026.10.19",
 ]
 
 [project.optional-dependencies]

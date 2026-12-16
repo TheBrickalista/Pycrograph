@@ -14,3 +14,10 @@ buttons to the usual starting points:
 
 **Import Images** and **Figures** need an open project. They are greyed out
 until you create or open one; their tooltip says so.
+
+When the opt-in update check (see {doc}`preferences`) finds a new version, a
+banner at the top of Home gives the version you have, the new one and how to
+install it. **Release notes** opens the Releases page; **Dismiss** hides the
+banner until the next check. If the startup check fails for a reason that will
+not fix itself (for example a certificate problem), a grey banner says so;
+**Details** shows the error. It never claims you are up to date.

@@ -15,3 +15,17 @@ Preferences are application settings stored in the workspace
 (`preferences.json`, which keeps only your own presets); they are not
 project data and are not logged. Applying a
 preset to a figure is logged.
+
+## Software updates
+
+At the bottom of the tab: **Check GitHub for a new version at startup** turns
+the opt-in update check on or off (the same choice as the question asked at
+first launch), and **Check for updates now** checks once, even when the
+startup check is off. While a check runs the button is greyed out and says
+*Checking…*. A new version appears as a banner at the top of {doc}`home`
+(Pycrograph switches to it); otherwise a dialog says you are up to date or why
+the check failed. See {doc}`../installation` (*Updates*) for what is sent and
+which versions count.
+
+This choice is stored per user on this computer (not in the workspace's
+`preferences.json`).

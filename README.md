@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/_static/logo/pycrograph_logo.svg" width="220" alt="Pycrograph logo">
+  <img src="https://raw.githubusercontent.com/TheBrickalista/Pycrograph/main/pycrograph/resources/pycrograph_logo.png" width="220" alt="Pycrograph logo">
 </p>
 
 # Pycrograph
@@ -14,29 +14,33 @@
 [![Documentation Status](https://readthedocs.org/projects/pycrograph/badge/?version=latest)](https://pycrograph.readthedocs.io/en/latest/)
 [![Tests](https://github.com/TheBrickalista/Pycrograph/actions/workflows/pytest.yml/badge.svg?branch=main)](https://github.com/TheBrickalista/Pycrograph/actions/workflows/pytest.yml)
 
-→ **[Quick Start](QUICKSTART.md)** — get up and running in a few minutes  
+→ **[Quick Start](https://github.com/TheBrickalista/Pycrograph/blob/main/QUICKSTART.md)** — get up and running in a few minutes  
 → **[Documentation](https://pycrograph.readthedocs.io)** — installation, user guide and concepts  
-→ **[Download](https://github.com/TheBrickalista/Pycrograph/releases)** — macOS and Windows apps (newest *Pre-release*), no Python needed
+→ **[Download](https://github.com/TheBrickalista/Pycrograph/releases)** — macOS and Windows apps (latest release), no Python needed; or `pip install pycrograph`
 
 Pycrograph is the imaging sister of [PysternBlot](https://github.com/TheBrickalista/PysternBlot)
 (Western blot figures). It keeps what OMERO.figure does well — figures re-rendered
 from raw data with recorded display settings — without a server.
 
-> **Status: beta (0.2.2).** 0.x releases are betas: GitHub pre-releases,
-> each archived on Zenodo with a DOI. 1.0.0 will be the first stable
-> release, also published on PyPI.
+> **Status: beta (0.3.0).** Every 0.x version is a beta: features and project
+> files may still change between betas (a project saved by a newer beta may not
+> open in an older one). Each beta is a normal GitHub release with signed apps,
+> archived on Zenodo with a DOI and, from 0.3.0, published on PyPI. 1.0.0 will
+> be the first stable release.
 > Library, TIFF-family readers (plain, ImageJ, MetaMorph TIFF/STK), the
 > per-channel display pipeline, the figure
 > editor (layout, labels, scale bars, insets, shapes), consistency check,
 > provenance-tracked export and `.pcarchive` archives work (see
-> [Roadmap](Roadmap.md)).
+> [Roadmap](https://github.com/TheBrickalista/Pycrograph/blob/main/Roadmap.md)).
 
 ## Principles
 
 - **Figures only.** No segmentation, measurements or intensity statistics.
 - **Raw pixels are never modified.** Levels, gamma, LUTs, rotation and flips
   are display settings re-applied at every render.
-- **Local only.** No server, no database, no network.
+- **Local only.** No server, no database. The only network access is the opt-in update check
+  (asked once at first launch, off unless you say yes): one request to
+  GitHub, nothing about you or your images is sent.
 - **Provenance as in PysternBlot.** SHA-256 of every source file, hash-chained
   operation log, integrity report; 8-bit sources flagged, JPEG rejected,
   non-linear gamma flagged.
@@ -68,14 +72,16 @@ from raw data with recorded display settings — without a server.
 
 | Platform | Download | Notes |
 |---|---|---|
-| **macOS** | `Pycrograph-vX.Y.Z-macOS.zip` from the [Releases page](https://github.com/TheBrickalista/Pycrograph/releases) (newest *Pre-release*) | macOS 15 or later, Apple Silicon. Signed and notarized: unzip, move to Applications, open. |
-| **Windows** | `Pycrograph-vX.Y.Z-Windows.exe` from the [Releases page](https://github.com/TheBrickalista/Pycrograph/releases) (newest *Pre-release*) | Not yet code-signed: Windows SmartScreen shows a warning on first run — click **More info → Run anyway**. |
-| **Python (any OS)** | From source (see [Installation](https://pycrograph.readthedocs.io/en/latest/installation.html)); `pip install pycrograph` from 1.0.0 | Python 3.11 or later; also for Intel Macs (macOS 15 or later). |
+| **macOS** | `Pycrograph-vX.Y.Z-macOS.zip` from the [Releases page](https://github.com/TheBrickalista/Pycrograph/releases) (latest release) | macOS 15 or later, Apple Silicon. Signed and notarized: unzip, move to Applications, open. |
+| **Windows** | `Pycrograph-vX.Y.Z-Windows.exe` from the [Releases page](https://github.com/TheBrickalista/Pycrograph/releases) (latest release) | Not yet code-signed: Windows SmartScreen shows a warning on first run — click **More info → Run anyway**. |
+| **Python (any OS)** | `pip install pycrograph` (from 0.3.0, beta), or from source (see [Installation](https://pycrograph.readthedocs.io/en/latest/installation.html)) | Python 3.11 or later; also for Intel Macs (macOS 15 or later). |
 
 macOS versions before 15 are not supported (PySide6 6.11's binding modules
-require macOS 15). Betas (all 0.x versions, e.g. `0.2.0`, `0.2.0b1`) are
-published as GitHub pre-releases with signed apps and archived on Zenodo, not
-on PyPI. Full documentation:
+require macOS 15). All 0.x versions are betas: features and project files may
+change between betas. From 0.3.0 each one is a normal GitHub release with
+signed apps, archived on Zenodo and published on PyPI; only a/b/rc test builds
+(such as `0.4.0rc1`) are marked *Pre-release* on GitHub, and they are not on
+PyPI. Full documentation:
 <https://pycrograph.readthedocs.io>.
 
 ### Development
@@ -132,7 +138,7 @@ If you use Pycrograph in published work, please cite it:
 
 This is the Zenodo **concept DOI**: it always resolves to the latest version.
 Each release also has its own version DOI on Zenodo, so you can cite the exact
-version you used. The citation metadata is in [`CITATION.cff`](CITATION.cff); GitHub
+version you used. The citation metadata is in [`CITATION.cff`](https://github.com/TheBrickalista/Pycrograph/blob/main/CITATION.cff); GitHub
 renders it through **Cite this repository**.
 
 ## License

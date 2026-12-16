@@ -18,5 +18,7 @@ You can expect an acknowledgement within 48 hours and a status update within 7 d
 ## Scope
 
 The Pycrograph application and its file handling (project files, image readers,
-future archive import). Vulnerabilities in third-party dependencies should be
+future archive import), and the opt-in update check, its only network access
+(one HTTPS request to GitHub's releases API, verified against certifi's CA
+bundle; nothing about the user is sent). Vulnerabilities in third-party dependencies should be
 reported to their maintainers.
