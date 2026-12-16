@@ -339,13 +339,14 @@ updates changes it and has *Check for updates now*.
 
 `update_check.py` makes one HTTPS GET to
 `api.github.com/repos/TheBrickalista/Pycrograph/releases?per_page=10`
-(`/releases/latest` ignores GitHub pre-releases, and every release so far is
-one), verified against certifi's CA bundle (system trust store if certifi is
+(`/releases/latest` ignores GitHub pre-releases, which an installed
+pre-release must see), verified against certifi's CA bundle (system trust store if certifi is
 missing), 3 s timeout, reply capped at 1 MB. Drafts and tags that do not match
 `v?N(.N)*((a|b|rc)N)?` exactly are skipped; the highest version wins (1.0 ==
 1.0.0; a < b < rc < final). Pre-releases (GitHub's flag, a missing flag, or an
-a/b/rc version) count while the installed version is below 1.0 or is itself
-a pre-release. The instruction depends on the install: frozen app (Releases
+a/b/rc version) are offered only when the installed version is itself a
+pre-release, for every install type: from 0.3.0 every 0.x beta is a normal
+release, and a/b/rc test builds are GitHub-only (never on PyPI). The instruction depends on the install: frozen app (Releases
 page), git clone (`git fetch --tags && git checkout <tag>`) or pip
 (`pip install -U pycrograph`, `--pre` for a pre-release).
 

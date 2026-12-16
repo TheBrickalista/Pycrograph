@@ -20,9 +20,9 @@ Differences from PysternBlot:
 - ``/releases?per_page=10`` instead of ``/releases/latest``, which ignores
   GitHub pre-releases. Drafts and unusable tags are skipped and the highest
   version wins. Pre-releases (GitHub's ``prerelease`` flag, a missing flag,
-  or an a/b/rc version) count while the installed version is below 1.0 or
-  is itself a pre-release; a stable 1.x install only sees stable releases.
-  No candidate = up to date.
+  or an a/b/rc version) are offered only to an installed pre-release, for
+  every install type; a stable install (0.x betas included: they are normal
+  releases) only sees stable releases. No candidate = up to date.
 - A small version parser (no ``packaging`` dependency): tags matching
   ``v?N(.N)*((a|b|rc)N)?`` exactly; 1.0 == 1.0.0; a < b < rc < final.
 - Three install types (frozen app, pip, git clone), each with its own
@@ -130,9 +130,10 @@ def parse_version(tag) -> Optional[Version]:
 
 
 def allows_prereleases(current: Version) -> bool:
-    """Pre-releases count below 1.0 (every release so far is one) and for an
-    installed pre-release; a stable 1.x install only sees stable releases."""
-    return current.release < (1,) or current.is_prerelease
+    """Pre-releases are offered only to an installed pre-release (a/b/rc).
+    Every 0.x beta from 0.3.0 on is a normal release; a/b/rc test builds are
+    GitHub pre-releases, never on PyPI, so a stable install never sees them."""
+    return current.is_prerelease
 
 
 def pick_latest(releases: list, current: Version) -> Optional[tuple[Version, str]]:

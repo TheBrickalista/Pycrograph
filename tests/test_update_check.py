@@ -78,9 +78,14 @@ def test_is_update_available(current, latest, expected):
 
 
 # ------------------------------------------------------------------ pick_latest
-def test_prerelease_only_list_below_1_0():
-    releases = [rel("v0.2.2", True), rel("v0.2.1", True), rel("v0.2.0", True)]
-    assert uc.pick_latest(releases, V("0.1.0")) == (V("0.2.2"), "v0.2.2")
+@pytest.mark.parametrize("current", ["0.2.2", "0.3.0", "1.0.0"])
+def test_stable_install_ignores_flagged_and_abrc_releases(current):
+    """A stable install, 0.x betas included, never sees pre-releases."""
+    flagged = [rel("v0.2.2", True), rel("v0.4.0", True), rel("v1.1.0", True)]
+    abrc = [rel("v0.4.0rc1"), rel("v0.4.0b1"), rel("v1.1.0a1")]
+    assert uc.pick_latest(flagged, V(current)) is None
+    assert uc.pick_latest(abrc, V(current)) is None
+    assert uc.pick_latest(flagged + abrc + [rel("v0.3.5")], V(current)) == (V("0.3.5"), "v0.3.5")
 
 
 def test_stable_install_ignores_prereleases():
@@ -89,14 +94,19 @@ def test_stable_install_ignores_prereleases():
     assert uc.pick_latest([rel("v0.2.2", True)], V("1.0.0")) is None
 
 
-def test_prerelease_install_sees_prereleases():
-    releases = [rel("v1.2.0rc1", True), rel("v1.1.0")]
-    assert uc.pick_latest(releases, V("1.1.0rc2"))[1] == "v1.2.0rc1"
+@pytest.mark.parametrize("current", ["0.4.0rc1", "1.1.0rc2"])
+def test_prerelease_install_sees_newer_prereleases_and_the_final(current):
+    cur = V(current)
+    newer_pre = f"v{current[:-1]}{int(current[-1]) + 1}"            # rc1 -> rc2
+    final = f"v{current.split('rc')[0]}"
+    assert uc.pick_latest([rel(newer_pre, True)], cur)[1] == newer_pre
+    assert uc.pick_latest([rel(newer_pre, True), rel(final)], cur)[1] == final
+    assert uc.pick_latest([rel("v9.0.0", True)], cur)[1] == "v9.0.0"  # flag only
 
 
 def test_drafts_and_bad_entries_skipped():
     releases = [rel("v9.0.0", draft=True), "v8.0.0", None, {"tag_name": None},
-                {"name": "no tag"}, rel("nightly", True), rel("v0.3.0", True)]
+                {"name": "no tag"}, rel("nightly"), rel("v0.3.0")]
     assert uc.pick_latest(releases, V("0.1.0"))[1] == "v0.3.0"
 
 
@@ -105,11 +115,12 @@ def test_drafts_and_bad_entries_skipped():
                                    {"tag_name": "v1.5.0", "prerelease": "false"}])
 def test_missing_prerelease_flag_counts_as_prerelease(entry):
     assert uc.pick_latest([entry], V("1.0.0")) is None
-    assert uc.pick_latest([entry], V("0.9.0"))[1] == "v1.5.0"
+    assert uc.pick_latest([entry], V("0.9.0")) is None
+    assert uc.pick_latest([entry], V("1.5.0rc1"))[1] == "v1.5.0"
 
 
 def test_highest_wins_whatever_the_order():
-    releases = [rel("v0.2.0", True), rel("v0.10.0", True), rel("v0.9.0", True)]
+    releases = [rel("v0.2.0"), rel("v0.10.0"), rel("v0.9.0")]
     assert uc.pick_latest(releases, V("0.1"))[1] == "v0.10.0"
 
 
@@ -282,7 +293,7 @@ def test_disabled_returns_none_without_network():
 
 def test_update_available(monkeypatch):
     _installed(monkeypatch, "0.2.1", uc.INSTALL_GIT)
-    with _urlopen(return_value=_reply([rel("v0.2.2", True), rel("v0.2.1", True)])):
+    with _urlopen(return_value=_reply([rel("v0.2.2"), rel("v0.2.1")])):
         r = uc.check_for_update(True)
     assert r.outcome == uc.OUTCOME_UPDATE_AVAILABLE and not r.failed
     assert (r.current, r.latest, r.latest_tag) == ("0.2.1", "0.2.2", "v0.2.2")
@@ -299,7 +310,7 @@ def test_update_available(monkeypatch):
 def test_pre_flag_follows_the_version_not_githubs_flag(monkeypatch, entry, instruction):
     """--pre only when the new version itself is a/b/rc (PEP 440): GitHub's
     prerelease flag decides which releases count, never the pip command."""
-    _installed(monkeypatch, "0.2.2", uc.INSTALL_PIP)
+    _installed(monkeypatch, "0.3.0b1", uc.INSTALL_PIP)        # sees every kind of release
     with _urlopen(return_value=_reply([entry])):
         r = uc.check_for_update(True)
     assert r.outcome == uc.OUTCOME_UPDATE_AVAILABLE and r.instruction == instruction
@@ -307,7 +318,7 @@ def test_pre_flag_follows_the_version_not_githubs_flag(monkeypatch, entry, instr
 
 def test_url_never_comes_from_the_reply(monkeypatch):
     _installed(monkeypatch)
-    entry = dict(rel("v0.3.0", True), html_url="https://evil.example/", url="https://evil.example/")
+    entry = dict(rel("v0.3.0"), html_url="https://evil.example/", url="https://evil.example/")
     with _urlopen(return_value=_reply([entry])):
         assert uc.check_for_update(True).url == uc.RELEASES_PAGE_URL
 
@@ -321,9 +332,10 @@ def test_up_to_date(monkeypatch, releases):
     assert r.outcome == uc.OUTCOME_UP_TO_DATE and not r.failed
 
 
-def test_stable_install_up_to_date_despite_newer_prerelease(monkeypatch):
-    _installed(monkeypatch, "1.0.0")
-    with _urlopen(return_value=_reply([rel("v1.1.0rc1", True), rel("v1.0.0")])):
+@pytest.mark.parametrize("v", ["0.3.0", "1.0.0"])
+def test_stable_install_up_to_date_despite_newer_prerelease(monkeypatch, v):
+    _installed(monkeypatch, v)
+    with _urlopen(return_value=_reply([rel("v1.1.0rc1", True), rel("v1.1.0", True), rel(f"v{v}")])):
         assert uc.check_for_update(True).outcome == uc.OUTCOME_UP_TO_DATE
 
 
@@ -390,7 +402,7 @@ def test_fake_version_overrides_the_update_check_only(monkeypatch, caplog, works
     assert pycrograph.__version__ != "0.1.0"
     assert workspace.create_project("p").project.app_version == pycrograph.__version__
     monkeypatch.setattr(uc, "detect_install_type", lambda: uc.INSTALL_PIP)
-    with _urlopen(return_value=_reply([rel("v0.2.2", True)])):
+    with _urlopen(return_value=_reply([rel("v0.3.0")])):
         r = uc.check_for_update(True)
     assert r.outcome == uc.OUTCOME_UPDATE_AVAILABLE
     assert (r.current, r.version_source) == ("0.1.0", "fake")
